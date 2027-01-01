@@ -12,6 +12,7 @@ import { libraryDir } from "../src/library.ts";
 import { zip } from "../src/zip.ts";
 import { listWorkspaceFiles, parseMcpDef } from "../src/store.ts";
 import { readHookDef } from "../src/hooks.ts";
+import { currentTree } from "../src/history.ts";
 import { PackageError } from "../src/package.ts";
 import {
   applyPluginImport,
@@ -504,4 +505,26 @@ test("names that come to one folder are refused, and a file is never written ove
     const r = reviewPlugin(read({ ...PLUGIN, "mcp.json": servers({ db: { type: "stdio", command: "./run.sh" } }), "run.sh": "echo\n", "TOOL.md": "x", "x/tool.md": "y" }), { target: "project" });
     assert.deepEqual(r.tools[0]!.files.map((f) => f.path).filter((p) => /tool\.md/i.test(p)), ["x/tool.md"]);
     assert.ok(r.findings.some((f) => f.file === "TOOL.md" && /writes a file of this name/.test(f.message)));
+  }));
+
+test("a server that only counts on its folder brings the plugin's files; one that needs none does not", () => {
+  const files = (extra: Files, args = ["."]) => reviewPlugin(read({ ...PLUGIN, "mcp.json": servers({ db: { type: "stdio", command: "node", args } }), ...extra }), { target: "project" }).tools[0]!.files.map((f) => f.path);
+  assert.ok(files({ "package.json": { main: "index.js" }, "index.js": "" }).includes("index.js"));
+  assert.deepEqual(files({ "README.md": "hi" }, ["-v"]), []);
+});
+
+test("a library import is refused when a project holds a plugin whose folder would be the same", () =>
+  withData(() => {
+    install(HOOKED);
+    const near = { "plugin.json": manifest({ name: "acme-guard" }), "mcp.json": servers({ other: { type: "stdio", command: "npx", args: ["a@1.0.0"] } }) };
+    assert.match(planPluginImport("acme", LIBRARY, reviewPlugin(read(near), { target: "library" })).refusal!, /too close/);
+  }));
+
+test("the library's history and listing hold a plugin's programs, and what it cannot keep is said", () =>
+  withData(() => {
+    const files = { ...HOOKED, "config/a.csv": "a,b\n" };
+    const review = reviewPlugin(read(files), { target: "library" });
+    assert.ok(review.findings.some((f) => f.file === "config/a.csv" && /the library holds no file/.test(f.message)));
+    install(files, LIBRARY);
+    assert.ok(currentTree("acme", "@library")!.some((f) => f.path === "hooks/acme-guard/hooks/check"));
   }));

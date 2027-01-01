@@ -92,7 +92,7 @@ import { starterFiles, accountFiles, blankWorkspaceFiles } from "./starter.ts";
 import { trimChars, trimSlashes, MAX_EDITABLE_FILE } from "./paths.ts";
 import type { RunContext, RunInput, ConversationRecord, SessionMessage } from "./conversation.ts";
 import type { RunInputFile } from "./storage.ts";
-import type { PluginServer } from "./portable-hooks.ts";
+import { isPluginFolderName, type PluginServer } from "./portable-hooks.ts";
 import { attachmentSent, deployFile, encodingProblem, fileBytes, HOOK_PROGRAM, isSkillAsset, SCRIPT_EXT, SKILL_MEMBER, type DeployFile, type SentFile } from "./deploy-file.ts";
 import { replaceSource, recoverDeploy, deployGeneration } from "./deploy-journal.ts";
 import { readPlain, UnsafeFileError } from "./safe-open.ts";
@@ -668,7 +668,7 @@ function mcpDefOf(data: Record<string, unknown>, name: string): ToolDef | null {
       url,
       ...(url && data.type === "sse" ? { type: "sse" as const } : {}),
       headers: asRecord(data.headers),
-      ...(command && typeof data.plugin === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(data.plugin) ? { plugin: { name: data.plugin, scope: "workspace" as const, folder: "", ...(typeof data.cwd === "string" ? { cwd: data.cwd } : {}) } } : {}),
+      ...(command && isPluginFolderName(data.plugin) ? { plugin: { name: data.plugin, scope: "workspace" as const, folder: "", ...(typeof data.cwd === "string" ? { cwd: data.cwd } : {}) } } : {}),
     },
   };
 }

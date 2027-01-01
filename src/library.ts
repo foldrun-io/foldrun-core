@@ -51,11 +51,15 @@ export const LIBRARY_KINDS: LibraryKind[] = ["tools", "hooks", "knowledge", "mem
 
 export const LIBRARY_TEXT_EXT = /\.(md|py|sh|[mc]?js|ts|rb|sql|graphql|gql|proto|txt|json|ya?ml|toml)$/i;
 
+/** Is this a text file the library keeps? One rule for what it takes, lists
+ *  and puts in its history: a program a plugin names without an extension too. */
+const keepsText = (kind: LibraryKind, rel: string) => LIBRARY_TEXT_EXT.test(rel) || HOOK_PROGRAM.test(`${kind}/${rel.split(path.sep).join("/")}`);
+
 function assertLibraryPath(kind: LibraryKind, rel: string) {
   const norm = path.normalize(rel);
   assertCanonicalCase(norm);
   if (norm.startsWith("..") || path.isAbsolute(norm)) throw new Error(`illegal path: ${rel}`);
-  if (!LIBRARY_TEXT_EXT.test(norm) && !isSkillAsset(`${kind}/${norm}`) && !HOOK_PROGRAM.test(`${kind}/${norm}`)) throw new Error(`unsupported file type: ${rel}`);
+  if (!keepsText(kind, norm) && !isSkillAsset(`${kind}/${norm}`)) throw new Error(`unsupported file type: ${rel}`);
   // A flat tool is a lone .md; a folder tool is tool.md plus the code it
   // runs, so anything is allowed one level down inside a tool's own folder.
   // (A flat tool's .graphql documents sit beside it in tools/, FOL-679.)
@@ -214,7 +218,7 @@ export function listLibrary(tenant: string, kind: LibraryKind): LibraryEntry[] {
   for (const entry of fs.readdirSync(dir, { recursive: true })) {
     const rel = String(entry);
     const full = path.join(dir, rel);
-    if (!fs.statSync(full).isFile() || !LIBRARY_TEXT_EXT.test(rel) || !landsInside(dir, full)) continue;
+    if (!fs.statSync(full).isFile() || !keepsText(kind, rel) || !landsInside(dir, full)) continue;
     // The memory index is generated, so it isn't an entry in its own list.
     if ((kind === "memory" || kind === "knowledge") &&
         ["index.md", "log.md"].includes(rel)) continue;
@@ -467,7 +471,7 @@ registerTreeReader((tenant, scope) => {
       const full = path.join(dir, rel);
       try {
         const p = `${kind}/${rel}`;
-        if (!fs.statSync(full).isFile() || (!LIBRARY_TEXT_EXT.test(rel) && !isSkillAsset(p)) || !landsInside(dir, full)) continue;
+        if (!fs.statSync(full).isFile() || (!keepsText(kind, rel) && !isSkillAsset(p)) || !landsInside(dir, full)) continue;
         out.push(revisionFile(p, undefined, fs.readFileSync(full)));
       } catch {
         // skip

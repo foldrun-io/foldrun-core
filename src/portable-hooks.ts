@@ -221,7 +221,9 @@ export const PLUGIN_PLACES: ReadonlySet<string> = new Set(["PLUGIN_ROOT", "PLUGI
 
 /** Is this tool's front matter a plugin's own server? Only there are the two
  *  places filled in; anywhere else they are a secret's name like any other. */
-export const isPluginServer = (front: { plugin?: unknown; command?: unknown }) => typeof front.plugin === "string" && typeof front.command === "string";
+export const isPluginServer = (front: { plugin?: unknown; command?: unknown }) => isPluginFolderName(front.plugin) && typeof front.command === "string" && !!front.command;
+/** What `plugin:` may say: a folder's name. */
+export const isPluginFolderName = (name: unknown): name is string => typeof name === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(name);
 
 const placesIn = (root: string, data: string) => (text: string) => text.replace(/\$\{PLUGIN_(ROOT|DATA)\}/g, (_, which) => (which === "ROOT" ? root : data));
 

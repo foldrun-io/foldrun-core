@@ -34,11 +34,11 @@ import matter, { opensFrontmatter } from "./matter.ts";
 import { PackageError } from "./package.ts";
 import { scanFiles } from "./scan.ts";
 import { accountDir, workspaceDir } from "./places.ts";
-import { libraryDir, libraryTools } from "./library.ts";
+import { LIBRARY_TEXT_EXT, libraryDir, libraryTools } from "./library.ts";
 import { readSkillFront, skillChooseText } from "./skill-fields.ts";
 import { newRevisionId, revisionFile, type RevisionFile } from "./history.ts";
 import { replaceSource } from "./deploy-journal.ts";
-import { notifyWorkspaceChanged, parseToolDef } from "./store.ts";
+import { listWorkspaceNames, notifyWorkspaceChanged, parseToolDef } from "./store.ts";
 import { isNewToolName, isRuntimeTool, ownToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { hookNames } from "./hooks.ts";
@@ -324,6 +324,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
     findings.push({ rule: "import/left-out", level: "confirm", file: shown(part), message: `not imported: ${reason}` });
   };
   const own = folderName(m.name);
+  const shelf = target === "library" ? "library/" : "";
   const nameOf = (raw: string) => (opts.prefix ? normalizeSkillName(`${own}-${raw}`) : normalizeSkillName(raw));
   for (const k of m.unknown) findings.push({ rule: "import/unknown-field", level: "info", file: STANDARD_MANIFEST, message: `${shown(k)} is not a field of the standard: ignored` });
 
@@ -382,7 +383,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   const mcpFile = src.format === "claude" ? ".mcp.json" : "mcp.json";
   for (const [server, raw] of Object.entries(readServers(src, m, mcpFile, leave))) {
     const part = `${mcpFile} ${server}`;
-    const made = toolFrom(server, nameOf(server), raw, m, src, own, room(tools.filter((t) => t.files.length).length + 2));
+    const made = toolFrom(server, nameOf(server), raw, m, src, own, shelf, room(tools.filter((t) => t.files.length).length + 2));
     if ("problem" in made) {
       leave(part, made.problem);
       continue;
@@ -396,7 +397,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   }
 
   // ---- what neither this version nor its format brings
-  const hook = src.format === "claude" ? null : hookFrom(src, m, own, leave, findings);
+  const hook = src.format === "claude" ? null : hookFrom(src, m, own, shelf, leave, findings);
   if (hook) conversion.push({ file: PORTABLE_HOOKS_FILE, change: `the hook ${hook.name} (${hook.events.join(", ")})`, reason: `it runs for an agent whose hooks: name it, and for every agent when AGENTS.md's do` });
   if (src.format === "claude" && (src.files.some((f) => f.path.startsWith("hooks/")) || m.raw.hooks !== undefined)) {
     leave("hooks", "hooks in Claude Code's own format are not read — what they guard or add will not happen here");
@@ -412,8 +413,8 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
   // plugin they will not find beside them.
   if (hook || tools.some((t) => t.files.length)) {
     // Scanned whole: what one folder leaves out for its own file, another may hold.
-    findings.push(...treeFindings(own, treeOf(src, `tools/${own}`, []).files));
-    const { lost } = treeOf(src, `tools/${own}`, [...(hook ? ["hook.md"] : []), ...(tools.some((t) => t.files.length) ? ["tool.md"] : [])]);
+    findings.push(...treeFindings(own, treeOf(src, `${shelf}tools/${own}`, []).files));
+    const { lost } = treeOf(src, `${shelf}tools/${own}`, [...(hook ? ["hook.md"] : []), ...(tools.some((t) => t.files.length) ? ["tool.md"] : [])]);
     for (const [f, why] of lost) findings.push({ rule: "import/left-out", level: "confirm", file: shown(f), message: `not beside the plugin's programs: ${why}` });
   }
   if (skills.length + tools.length + (hook ? 1 : 0) > MAX_PARTS) throw refuse(`the plugin has more than ${MAX_PARTS} parts`);
@@ -448,6 +449,8 @@ const pluginDigest = (r: Omit<PluginReview, "digest">): string =>
   sha(JSON.stringify(["foldrun-plugin-import", r.format, r.target, r.name, r.displayName, r.version ?? null, r.description ?? null, r.author ?? null, r.license ?? null, r.skills.map((s) => s.digest), r.tools.map((t) => [t.name, t.content, t.files.map((f) => [f.path, f.content])]), r.hook && [r.hook.name, r.hook.files.map((f) => [f.path, f.content])], r.findings.map((f) => [f.rule, f.level, f.file, f.line ?? null, f.message])]));
 
 const MAX_TREE_FILE = 512 * 1024;
+/** Files that are a part by themselves or say something to a person: no program of the plugin is among them. */
+const PARTS_ONLY = /^(?:plugin\.json|mcp\.json|hooks\.json|skills\/.*|(?:readme|license|licence|changelog|notice)(?:\.[a-z]+)?)$/i;
 /** All the copies of a plugin's files that its parts hold, together. */
 const MAX_COPIED_BYTES = 2 * SKILL_IMPORT_LIMITS.maxTotalBytes;
 
@@ -460,13 +463,16 @@ const folderName = (name: string) => normalizeSkillName(name.replaceAll(".", "-"
 function treeOf(src: PluginSource, dir: string, ours: string[]): { files: DeployFile[]; lost: Map<string, string> } {
   const files: DeployFile[] = [];
   const lost = new Map<string, string>();
+  const library = dir.startsWith("library/");
+  const text = library ? LIBRARY_TEXT_EXT : SCRIPT_EXT;
+  const at = library ? dir.slice("library/".length) : dir;
   for (const f of src.files) {
     const content = asText(f.bytes);
     const why = [...ours, SKILL_IMPORT_RECORD].includes(f.path.split("/")[0]!.toLowerCase()) ? "foldrun writes a file of this name there"
       : content === null || content.includes("\0") ? "it is not text"
       : f.bytes.length > MAX_TREE_FILE ? `it is over ${MAX_TREE_FILE / 1024} KB`
       : f.path.split("/").some((c) => c.startsWith(".")) ? "its name begins with a dot"
-      : /(^|\/)(runs|outputs)\//.test(f.path) || !(SCRIPT_EXT.test(f.path) || HOOK_PROGRAM.test(`${dir}/${f.path}`)) ? "a project holds no file of this kind there"
+      : /(^|\/)(runs|outputs)\//.test(f.path) || !(text.test(f.path) || HOOK_PROGRAM.test(`${at}/${f.path}`)) ? `${library ? "the library" : "a project"} holds no file of this kind there`
       : null;
     if (why) lost.set(f.path, why);
     else files.push({ path: f.path, content: content! });
@@ -484,12 +490,12 @@ function treeFindings(name: string, files: DeployFile[]): SkillFinding[] {
 
 /** hooks.json and the plugin's files, as a hook folder. Its programs may read
  *  anything the plugin ships, so all of it that a project can hold goes along. */
-function hookFrom(src: PluginSource, m: Manifest, name: string, leave: (part: string, reason: string) => void, findings: SkillFinding[]): PluginHook | null {
+function hookFrom(src: PluginSource, m: Manifest, name: string, shelf: string, leave: (part: string, reason: string) => void, findings: SkillFinding[]): PluginHook | null {
   const file = src.files.find((f) => f.path === PORTABLE_HOOKS_FILE);
   if (!file) return null;
   const no = (reason: string) => (leave(PORTABLE_HOOKS_FILE, reason), null);
   if (m.standard !== "1.1.0") return no(`hooks belong to version 1.1.0 of the standard, and plugin.json says ${m.standard}`);
-  const { files, lost } = treeOf(src, `hooks/${name}`, ["hook.md"]);
+  const { files, lost } = treeOf(src, `${shelf}hooks/${name}`, ["hook.md"]);
   const text = files.find((f) => f.path === PORTABLE_HOOKS_FILE)?.content;
   if (text === undefined) return no(lost.get(PORTABLE_HOOKS_FILE)!);
   const read = parsePortableHooks(text, (rel) => files.some((f) => f.path === rel));
@@ -564,7 +570,7 @@ const SECRET = /\$\{([A-Z][A-Z0-9_]*)\}/g;
 const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 
 /** A server as the tool file that calls it, or why it cannot be one. */
-function toolFrom(server: string, name: string, given: unknown, m: Manifest, src: PluginSource, plugin: string, room: boolean): PluginTool | { problem: string } {
+function toolFrom(server: string, name: string, given: unknown, m: Manifest, src: PluginSource, plugin: string, shelf: string, room: boolean): PluginTool | { problem: string } {
   const format = src.format;
   const no = (problem: string) => ({ problem });
   if (!isObj(given)) return no("it is not an object");
@@ -613,10 +619,14 @@ function toolFrom(server: string, name: string, given: unknown, m: Manifest, src
     if (raw.cwd !== undefined && (typeof raw.cwd !== "string" || pluginCwdProblem(raw.cwd))) return no("its cwd is not a folder of the plugin");
     const inPlugin = (a: string) => src.files.some((f) => f.path === a.replace(/^\.\//, "") || f.path.startsWith(`${a.replace(/^\.\//, "").replace(/\/$/, "")}/`));
     // Started in the plugin's folder, so a bare \`server.mjs\` is a file of it too.
-    const own = program !== null || raw.cwd !== undefined || [...args, ...env.map(([, v]) => v)].some((t) => PLUGIN_FOLDER.test(t)) || args.some((a) => a !== "" && inPlugin(a));
+    const own = program !== null || raw.cwd !== undefined || [...args, ...env.map(([, v]) => v)].some((t) => PLUGIN_FOLDER.test(t)) || args.some((a) => a !== "" && inPlugin(a))
+      // The standard starts every server in the plugin's folder (`node .`, a
+      // settings file it looks for), so a plugin that ships more than its
+      // parts brings it all.
+      || (format === "agent-plugins" && src.files.some((f) => !PARTS_ONLY.test(f.path)));
     if (own) {
       if (!room) return no("the plugin is too large to put beside this many servers that run its programs");
-      const tree = treeOf(src, `tools/${name}`, ["tool.md"]);
+      const tree = treeOf(src, `${shelf}tools/${name}`, ["tool.md"]);
       if (program !== null && !tree.files.some((f) => f.path === program)) return no(`the plugin has no program ${shown(raw.command)} that can be imported${tree.lost.has(program) ? ` (${tree.lost.get(program)})` : ""}`);
       files.push(...tree.files);
     }
@@ -781,7 +791,7 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
   const refusals: string[] = [];
   // Two names can come to one folder name (acme.guard, acme-guard), and what a
   // plugin keeps from run to run is in a folder of that name.
-  const near = [...listPlugins(tenant, where), ...("workspace" in where ? listPlugins(tenant, { library: true }) : [])]
+  const near = [...listPlugins(tenant, where), ...("workspace" in where ? listPlugins(tenant, { library: true }) : listWorkspaceNames(tenant).flatMap((workspace) => listPlugins(tenant, { workspace })))]
     .find((p) => p.name !== review.name && folderName(p.name) === folderName(review.name));
   if (near) refusals.push(`the plugin ${near.name} is already here, and its name is too close: the two would share one data folder`);
   const findings = [...review.findings];

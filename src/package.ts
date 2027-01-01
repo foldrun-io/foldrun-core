@@ -531,7 +531,7 @@ function needsOf(tenant: string, workspace: string, exists: boolean, files: Depl
     // server's env) — not the prose, where ${PATH} is a shell variable.
     if (/^(agents\/[^/]+\/agent\.md|tools\/.+\.md)$/.test(f.path)) {
       const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(f.content)?.[1] ?? "";
-      const places = f.path.startsWith("tools/") && isPluginServer(safeFront(f.content)) ? PLUGIN_PLACES : null;
+      const places = /^tools\/[^/]+\/tool\.md$/.test(f.path) && isPluginServer(safeFront(f.content)) ? PLUGIN_PLACES : null;
       for (const m of fm.matchAll(/\$\{([A-Z][A-Z0-9_]*)\}/g)) if (!places?.has(m[1]!)) need.secrets.add(m[1]!);
     }
     if (/^flows\/.+\.md$/.test(f.path)) {

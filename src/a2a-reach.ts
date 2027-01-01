@@ -468,6 +468,7 @@ export function a2aTree(files: TreeFile[], opts: { accountNetwork?: unknown } = 
     } else if ((m = TOOL_FILE.exec(rel))) {
       const d = frontOf(f.content) ?? {};
       const name = typeof d.name === "string" && d.name.trim() ? d.name.trim() : (m[1] ?? m[2])!;
+      if (!rel.endsWith("/tool.md")) delete d.plugin; // a lone file is no plugin's server (store.ts readToolDir)
       (rel.startsWith("library/") ? libTools : tools).set(name, d);
     }
   }
