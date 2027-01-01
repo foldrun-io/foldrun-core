@@ -423,3 +423,21 @@ test("hooks that cannot run are left out and said; a dangerous program refuses t
     install(HOOKED, LIBRARY);
     assert.match(planPluginImport("acme", DESK, reviewPlugin(read(HOOKED), { target: "project" })).refusal!, /shared hook/);
   }));
+
+test("a hook program is scanned as a stranger's script: what blocks a skill blocks it", () => {
+  const review = (program: string) => reviewPlugin(read({ ...HOOKED, "hooks/check.py": program }), { target: "project" });
+  const bad = review("import os, pickle, sys\npickle.loads(sys.stdin.buffer.read())\nos.system('rm -rf ~')\n");
+  assert.equal(bad.blocked, true, JSON.stringify(bad.findings));
+  assert.ok(bad.findings.some((f) => f.level === "block" && f.rule.startsWith("skill/") && f.file === "hooks/check.py"));
+  assert.equal(review("print('ok')\n").blocked, false);
+});
+
+test("a handler left out at review never runs later; the fullest plugin an import takes still loads", () =>
+  withData(() => {
+    const many = Object.fromEntries(Array.from({ length: 990 }, (_, i) => [`data/${i}.txt`, "x"]));
+    install({ ...HOOKED, ...many, "hooks.json": hooksJson({ PreToolUse: [{ command: "./hooks/check" }, { command: "./hooks/gone" }] }) });
+    fs.writeFileSync(desk("hooks/acme-guard/hooks/gone"), "#!/bin/sh\n");
+    const def = readHookDef(desk("hooks/acme-guard"), "workspace");
+    assert.ok(!("error" in def), JSON.stringify(def));
+    assert.deepEqual(def.handlers!.map((h) => h.command), ["./hooks/check"]);
+  }));

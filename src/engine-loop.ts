@@ -787,6 +787,8 @@ async function* run(prompt: string, o: LoopOptions, signal: AbortSignal, interru
             yield { ...result("error_during_execution", null), errors: [asked.stop] };
             return;
           }
+          // The answer to come is the one that counts, an empty one too.
+          lastText = "";
           stopActive = true;
           const content = [...reasons, ...asked.context].map((t) => ({ type: "text", text: t }));
           messages.push({ role: "user", content });

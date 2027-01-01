@@ -1906,6 +1906,13 @@ if (!JSON.parse(s).continuation_active) console.log(JSON.stringify({ decision: "
   assert.equal(r.requests.length, 2);
   assert.match(JSON.stringify(r.requests[1].body.messages.at(-1)), /run the tests first/);
   assert.match(r.out!.result!, /tests pass/);
+  const query = foldrunQuery;
+  const model = await fakeModel([{ content: [say("finished")] }, { content: [] }]);
+  try {
+    let last: { result?: unknown } = {};
+    for await (const m of query({ prompt: "x", options: { cwd: r.root, model: "test-model", env: { ANTHROPIC_BASE_URL: model.url, ANTHROPIC_API_KEY: "k" }, hooks: { Stop: [{ hooks: [async (i: { stop_hook_active: boolean }) => (i.stop_hook_active ? {} : { decision: "block", reason: "go on" })] }] } } } as never)) last = m as never;
+    assert.equal(last.result, "", "the answer the hook sent back is not the result");
+  } finally { await model.close(); }
   const held = await step([{ content: [say("finished")] }], { files, hookNames: ["kit"], maxTurns: 1 } as never);
   assert.equal(held.out!.status, "completed");
   assert.equal(held.requests.length, 1);

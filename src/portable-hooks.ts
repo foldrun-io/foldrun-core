@@ -31,8 +31,10 @@ export const PORTABLE_HOOKS_SCHEMA = "https://agent-plugins.org/schemas/1.1.0/ho
 /** How many times in a row Stop hooks may send the agent back to work. */
 export const STOP_CONTINUES_MAX = 3;
 const OUTPUT_MAX = 1_000_000;
-const TREE_MAX_FILES = 1000;
-const TREE_MAX_BYTES = 25 * 1024 * 1024;
+// What an import takes (skill-import.ts SKILL_IMPORT_LIMITS), and room for the
+// hook.md and the record it adds and for files a person puts beside them.
+const TREE_MAX_FILES = 1100;
+const TREE_MAX_BYTES = 27 * 1024 * 1024;
 const AT_ONCE = 4;
 
 export interface PortableHandler {

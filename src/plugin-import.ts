@@ -43,7 +43,7 @@ import { isNewToolName, isRuntimeTool, ownToolNames } from "./tool-names.ts";
 import { refNames } from "./refs.ts";
 import { hookNames } from "./hooks.ts";
 import { readAgentsMd } from "./agents-md-read.ts";
-import { parsePortableHooks, PORTABLE_HOOKS_FILE, type PortableEvent } from "./portable-hooks.ts";
+import { parsePortableHooks, PORTABLE_HOOKS_FILE, PORTABLE_HOOKS_SCHEMA, type PortableEvent } from "./portable-hooks.ts";
 import { HOOK_PROGRAM, SCRIPT_EXT, type DeployFile } from "./deploy-file.ts";
 import { readPlain } from "./safe-open.ts";
 import {
@@ -468,9 +468,14 @@ function hookFrom(src: PluginSource, m: Manifest, name: string, leave: (part: st
   // As a script of a skill is scanned: these are programs from a stranger.
   const at = `skills/${name}/scripts/`;
   for (const s of scanFiles(files.filter((f) => !f.path.startsWith("skills/")).map((f) => ({ path: at + f.path, content: f.content })), { untrusted: true, skillImport: true })) {
-    if (s.rule.startsWith("config/") || s.rule.startsWith("skill/")) continue;
+    if (s.rule.startsWith("config/")) continue;
     findings.push({ rule: s.rule, level: importLevel(s), file: s.file.startsWith(at) ? s.file.slice(at.length) : s.file, ...(s.line ? { line: s.line } : {}), message: s.message });
   }
+  // Only the handlers that were reviewed: one left out because its program is
+  // missing must not start running when a file of that name turns up.
+  const kept: Record<string, { command: string; args: string[] }[]> = {};
+  for (const h of read.handlers) (kept[h.event] ??= []).push({ command: h.command, args: h.args });
+  files.find((f) => f.path === PORTABLE_HOOKS_FILE)!.content = `${JSON.stringify({ $schema: PORTABLE_HOOKS_SCHEMA, hooks: kept }, null, 2)}\n`;
   const events = [...new Set(read.handlers.map((h) => h.event))];
   const description = `Hooks of the plugin ${m.displayName}${m.description ? `: ${m.description}` : ""}`.replace(/\s+/g, " ").slice(0, 400);
   files.push({ path: "hook.md", content: `---\nname: ${name}\non: plugin\ndescription: ${JSON.stringify(description)}\n---\n` });
