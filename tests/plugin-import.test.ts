@@ -151,7 +151,7 @@ test("a bad part is left out and said; the rest still comes", () => {
   assert.deepEqual(r.tools.map((t) => t.name), ["good"]);
   assert.deepEqual(r.skills.map((s) => s.name), ["tidy"]);
   const said = reasons(r);
-  for (const part of ["skills/broken", "plain", "old", "userinfo", "twice", "own", "rooted", "extra", "untyped"]) assert.match(said, new RegExp(part));
+  for (const part of ["skills/broken", "skills/group/deep", "plain", "old", "userinfo", "twice", "own", "rooted", "extra", "untyped"]) assert.match(said, new RegExp(part));
 });
 
 test("mcp.json of another version is disabled whole, and the skills still come", () => {
@@ -180,6 +180,7 @@ test("a Claude Code plugin: commands become skills, servers tools, and the secre
         mcpServers: {
           crm: { type: "http", url: "https://crm.example/mcp", headers: { Authorization: "Bearer ${CRM_TOKEN}" } },
           host: { type: "http", url: "https://${CRM_HOST}/mcp" },
+          argued: { command: "npx", args: ["--token", "${CRM_TOKEN}"] },
           dflt: { command: "npx", args: ["${PORT:-80}"] },
           platform: { command: "npx", env: { A: "${FOLDRUN_TOKEN}" } },
         },
@@ -196,7 +197,7 @@ test("a Claude Code plugin: commands become skills, servers tools, and the secre
     assert.deepEqual(r.tools.map((t) => t.name), ["crm"]);
     assert.deepEqual(r.tools[0]!.secrets, ["CRM_TOKEN"]);
     assert.ok(r.findings.some((f) => f.rule === "plugin/secret" && f.level === "confirm" && /CRM_TOKEN.*crm\.example/.test(f.message)));
-    for (const part of ["hooks", "agents", "language servers", "host", "dflt", "platform"]) assert.match(reasons(r), new RegExp(part));
+    for (const part of ["hooks", "agents", "language servers", "argued", "host", "dflt", "platform"]) assert.match(reasons(r), new RegExp(part));
     install(files);
     assert.ok(fs.existsSync(desk("skills/ship/SKILL.md")));
   }));
@@ -365,3 +366,16 @@ test("a tool edited after the plan is not overwritten by an update", () =>
     refused(() => applyPluginImport("acme", DESK, review, { expect: review.digest, expectPlan: plan.planDigest, update: true }), /changed since the plan/, 409);
     assert.match(fs.readFileSync(desk("tools/disk/tool.md"), "utf8"), /Mine/);
   }));
+
+test("a program written inside a tool's document holds its name too", () =>
+  withData(() => {
+    fs.mkdirSync(desk("tools"), { recursive: true });
+    fs.writeFileSync(desk("tools/inline.md"), "---\nname: issues\ndescription: mine\n---\n\n```python\nprint(1)\n```\n");
+    assert.match(planPluginImport("acme", DESK, reviewPlugin(read(PLUGIN), { target: "project" })).refusal!, /"issues"/);
+  }));
+
+test("who made it and its licence are part of what was confirmed", () => {
+  const files = { "plugin.json": manifest(), "skills/tidy/SKILL.md": skill("tidy") };
+  const digest = (extra: object) => reviewPlugin(read({ ...files, "plugin.json": manifest(extra) }), { target: "project" }).digest;
+  assert.equal(new Set([{}, { author: { name: "Ana" } }, { license: "MIT" }, { displayName: "X" }, { description: "x" }].map(digest)).size, 5);
+});

@@ -336,6 +336,10 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
     addSkill(folder, src.files.filter((f) => f.path.startsWith(root)).map((f) => ({ path: f.path.slice(root.length), bytes: f.bytes })), `skills/${folder}`);
   }
 
+  for (const file of src.files.map((f) => f.path).filter((f) => /^skills\/[^/]+\/.*SKILL\.md$/.test(f) && /^skills\/[^/]+\/.+\//.test(f))) {
+    if (!folders.includes(file.split("/")[1]!)) leave(path.posix.dirname(file), "a skill is read from skills/<name>/, not from a folder deeper");
+  }
+
   // ---- commands: a saved prompt a person starts by name, which is a skill
   const taken = (re: RegExp) => src.files.filter((f) => re.test(f.path)).map((f) => f.path);
   if (src.format === "claude") {
@@ -409,7 +413,7 @@ export function reviewPlugin(src: PluginSource, opts: PluginReviewOptions): Plug
 
 /** Everything a person is shown and everything that is written. */
 const pluginDigest = (r: Omit<PluginReview, "digest">): string =>
-  sha(JSON.stringify(["foldrun-plugin-import", r.format, r.target, r.name, r.version ?? null, r.skills.map((s) => s.digest), r.tools.map((t) => [t.name, t.content]), r.findings.map((f) => [f.rule, f.level, f.file, f.line ?? null, f.message])]));
+  sha(JSON.stringify(["foldrun-plugin-import", r.format, r.target, r.name, r.displayName, r.version ?? null, r.description ?? null, r.author ?? null, r.license ?? null, r.skills.map((s) => s.digest), r.tools.map((t) => [t.name, t.content]), r.findings.map((f) => [f.rule, f.level, f.file, f.line ?? null, f.message])]));
 
 /** A Claude command as SKILL.md: the same prompt, with the description a
  *  skill needs when the command gives none. */
@@ -494,6 +498,8 @@ function toolFrom(server: string, name: string, raw: unknown, m: Manifest, forma
       return no("it runs a program from the plugin's own folder, which is not imported yet");
     }
     if (!/^[A-Za-z0-9._-]+$/.test(raw.command)) return no("its command is not one program's name");
+    // The runner fills a secret into an env value and nowhere else.
+    if (format === "claude" && [...args, ...env.map(([k]) => k)].some((t) => t.includes("${"))) return no("it is written with a ${…} in its arguments, which foldrun does not fill in (only in env)");
     fields.push(["command", raw.command], ...(args.length ? [["args", args] as [string, unknown]] : []), ...(env.length ? [["env", raw.env] as [string, unknown]] : []));
     texts.push(raw.command, ...args, ...env.flat());
     runs = `runs \`${shown([raw.command, ...args].join(" ")).slice(0, 300)}\` in the agent's sandbox`;
@@ -605,7 +611,9 @@ function toolTaken(tenant: string, where: SkillImportWhere, name: string, shelf:
       const bytes = bytesAt(shelf, file);
       if (!bytes) continue;
       try {
-        if (parseToolDef(matter(bytes.toString("utf8")).data as Obj, path.basename(e.name, ".md"))?.name === name) return `a tool is already called "${name}" (tools/${file})`;
+        const doc = matter(bytes.toString("utf8"));
+        // With its body: a program written in the document is a tool too.
+        if (parseToolDef(doc.data as Obj, path.basename(e.name, ".md"), doc.content)?.name === name) return `a tool is already called "${name}" (tools/${file})`;
       } catch {
         // not a tool anything could load
       }
