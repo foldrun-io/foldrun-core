@@ -550,8 +550,8 @@ function modelShape(p: SupplyProvider, model: unknown) {
 function askInWords(json: Record<string, unknown>): boolean {
   const ask: string[] = [];
   const choice = json.tool_choice as { type?: unknown; name?: unknown } | null | undefined;
-  // A named tool no longer offered leaves none to call: the others were excluded by the choice.
-  const gone = choice?.type === "tool" && !(Array.isArray(json.tools) && json.tools.some((t) => (t as { name?: unknown } | null)?.name === choice.name));
+  // Nothing left to call: the named tool is no longer offered (the others were excluded by the choice), or every tool was removed.
+  const gone = choice?.type === "any" ? !(Array.isArray(json.tools) && json.tools.length) : choice?.type === "tool" && !(Array.isArray(json.tools) && json.tools.some((t) => (t as { name?: unknown } | null)?.name === choice.name));
   if (choice?.type === "none" || gone) {
     delete json.tools;
     delete json.tool_choice;

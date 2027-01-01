@@ -419,6 +419,8 @@ test("each GLM model is sent the thinking and effort it takes (1 Jan 2027)", asy
   assert.deepEqual(later.tools, [tools[1]], "a deferred tool asked for by name is sent");
   const anyOf = sent("glm-5.4", { tools: tools.map((t) => ({ ...t, defer_loading: true })), tool_choice: { type: "any" } });
   assert.deepEqual(anyOf.tools, tools, "one of the tools must be called and all are deferred: all are sent");
+  const emptied = sent("glm-5.4", { tools: [tools[0], { ...tools[1], defer_loading: true }], tool_choice: { type: "any" }, messages: [{ role: "user", content: "hi" }, { role: "system", content: [{ type: "tool_removal", tool: { type: "tool_reference", name: (tools[0] as { name: string }).name } }] }] });
+  assert.deepEqual([emptied.tools, emptied.tool_choice, emptied.system], [undefined, undefined, undefined], "no tool left: not told to call one");
   const gone = sent("glm-5.4", { tools, tool_choice: { type: "tool", name: "zz" } });
   assert.deepEqual([gone.tools, gone.tool_choice, gone.system], [undefined, undefined, undefined], "a named tool that is not there: the others are not offered");
   const any = sent("glm-5.4", { tools, tool_choice: { type: "any" } });
