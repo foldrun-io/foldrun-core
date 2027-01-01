@@ -730,3 +730,19 @@ test("a standard name in another case stays behind; a file that is there and can
     assert.equal(plan.installable, false);
     assert.match(plan.refusal!, /cannot be read/);
   }));
+
+test("a file swapped for one that cannot be read is the person's: kept, and said to be", () =>
+  withData(() => {
+    install(HOOKED);
+    fs.truncateSync(desk("hooks/acme-guard/config/p.json"), 11 * 1024 * 1024);
+    const plan = planPluginRemoval("acme", DESK, "acme.guard");
+    assert.ok(plan.kept.some((f) => f.endsWith("config/p.json")) && !plan.removed.some((f) => f.endsWith("config/p.json")));
+  }));
+
+test("a hook of the plugin's name that is there already: the refusal offers no prefix, which would not help", () =>
+  withData(() => {
+    fs.mkdirSync(desk("hooks/acme-guard"), { recursive: true });
+    const plan = planPluginImport("acme", DESK, reviewPlugin(read(HOOKED), { target: "project" }));
+    assert.match(plan.refusal!, /hooks keep the plugin's name/);
+    assert.doesNotMatch(plan.refusal!, /prefix/);
+  }));

@@ -735,7 +735,8 @@ export function listPlugins(tenant: string, where: SkillImportWhere): InstalledP
       if (!record) continue;
       const edited = Object.entries(record.files).filter(([f, was]) => {
         const now = bytesAt(shelf, `${e.name}/${f}`);
-        return now !== null && sha(now) !== was;
+        // One that is there and cannot be read is not what came either.
+        return now === null ? isThere(shelf, `${e.name}/${f}`) : sha(now) !== was;
       }).map(([f]) => `${dirOf(where, kind, e.name)}/${f}`);
       const p = out.get(record.plugin.name) ?? { name: record.plugin.name, version: record.plugin.version, importedAt: record.importedAt, parts: [] };
       // The newest part's word: an update that stopped before removing what
@@ -747,6 +748,8 @@ export function listPlugins(tenant: string, where: SkillImportWhere): InstalledP
   }
   return [...out.values()].sort((a, b) => (a.name < b.name ? -1 : 1));
 }
+
+const isThere = (root: string, rel: string) => fs.lstatSync(path.join(root, rel), { throwIfNoEntry: false }) !== undefined;
 
 function bytesAt(shelf: string, rel: string): Buffer | null {
   if (targetProblem(shelf, rel) || !fs.existsSync(path.join(shelf, rel))) return null;
@@ -863,6 +866,7 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
     state.push(plan.planDigest);
   }
   const seen = new Map<string, string | null>();
+  let hookClash = false;
   for (const part of foldersOf(review)) {
     const shelf = shelfOf(tenant, where, part.kind);
     const dir = dirOf(where, part.kind, part.name);
@@ -871,12 +875,13 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
     const problem = [...part.files.map((f) => f.path), SKILL_IMPORT_RECORD].map((f) => targetProblem(shelf, `${part.name}/${f}`)).find(Boolean)
       ?? (part.kind === "tool" ? toolTaken : hookTaken)(tenant, where, part.name, shelf, own);
     if (problem) {
+      hookClash ||= part.kind === "hook";
       refusals.push(problem);
       continue;
     }
     for (const f of part.files) {
       const now = bytesAt(shelf, `${part.name}/${f.path}`);
-      if (now === null && fs.lstatSync(path.join(shelf, part.name, f.path), { throwIfNoEntry: false })) refusals.push(`${dir}/${f.path}: what is there cannot be read`);
+      if (now === null && isThere(shelf, `${part.name}/${f.path}`)) refusals.push(`${dir}/${f.path}: what is there cannot be read`);
       seen.set(`${dir}/${f.path}`, now && sha(now));
       (now === null ? added : now.equals(Buffer.from(f.content)) ? unchanged : overwritten).push(`${dir}/${f.path}`);
     }
@@ -894,7 +899,7 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
   } else if (was && !opts.update) {
     refusal = `the plugin ${review.name}${was.version ? ` ${was.version}` : ""} is already here — update it instead (update)`;
   } else if (refusals.length) {
-    refusal = `${refusals.slice(0, 5).join("; ")} — rename what is there, or import the plugin with its name before each part's (prefix)`;
+    refusal = `${refusals.slice(0, 5).join("; ")} — ${hookClash ? "rename what is there: a plugin's hooks keep the plugin's name" : "rename what is there, or import the plugin with its name before each part's (prefix)"}`;
   }
   const plan: PluginPlan = {
     name: review.name,
@@ -925,19 +930,19 @@ function planParts(tenant: string, where: SkillImportWhere, review: PluginReview
 /** What the installed version has and the new one does not: removed, unless a
  *  person changed it. A part that goes takes its record with it. */
 function dropped(tenant: string, where: SkillImportWhere, was: InstalledPlugin | null, review: PluginReview): { remove: Map<string, string>; edited: string[] } {
-  const next = [
+  const next = new Set([
     ...review.skills.flatMap((s) => s.files.map((f) => `${dirOf(where, "skill", s.name)}/${f.path}`)),
     ...foldersOf(review).flatMap((p) => p.files.map((f) => `${dirOf(where, p.kind, p.name)}/${f.path}`)),
-  ];
+  ]);
   const stays = new Set([...review.skills.map((s) => dirOf(where, "skill", s.name)), ...foldersOf(review).map((p) => dirOf(where, p.kind, p.name))]);
   const key = (f: string) => f.normalize("NFC").toLowerCase();
-  const respelt = new Map(next.map((f) => [key(f), f]));
+  const respelt = new Map([...next].map((f) => [key(f), f]));
   const remove = new Map<string, string>(), edited: string[] = [];
   for (const p of was?.parts ?? []) {
     edited.push(...p.edited);
     for (const [file, hash] of Object.entries(p.files)) {
       const f = `${p.dir}/${file}`;
-      if (next.includes(f) || p.edited.includes(f) || partFile(tenant, where, f) === null) continue;
+      if (next.has(f) || p.edited.includes(f) || partFile(tenant, where, f) === null) continue;
       // A name that changed only its case is the same file on a Mac's disk:
       // removing the old spelling would remove the new version's file.
       const now = respelt.get(key(f));
@@ -1147,7 +1152,7 @@ function removeFiles(tenant: string, where: SkillImportWhere, files: Map<string,
     reviewedRemovals: Object.fromEntries(gone.map((f) => [f, { hash: files.get(f)!, file: f.slice(prefixOf(where).length) }])),
     meta: { by: opts.by ?? "system", message: opts.message, id: revision, operationId: crypto.randomUUID(), commit: null } });
   if ("workspace" in where) notifyWorkspaceChanged(tenant, where.workspace, "delete");
-  return { revision, stayed: [...files.keys()].filter((f) => partFile(tenant, where, f) !== null) };
+  return { revision, stayed: [...files.keys()].filter((f) => isThere(rootOf(tenant, where), f)) };
 }
 
 function uses(tenant: string, workspace: string, plugin: InstalledPlugin): PluginRemovalPlan["usedBy"] {
