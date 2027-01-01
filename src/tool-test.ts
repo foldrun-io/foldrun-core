@@ -500,7 +500,7 @@ export async function testTool(
 
   const named = Object.entries(spec.env ?? {})
     .map(([, v]) => String(v).match(/^\$\{([A-Z0-9_]+)\}$/)?.[1])
-    .filter((n): n is string => Boolean(n));
+    .filter((n): n is string => Boolean(n) && !(spec.plugin && PLUGIN_PLACES.has(n!)));
   const { env: stored, missing } = resolveSecrets(tenant, named, workspace);
   const live = await liveSecrets(stored, { tenant, workspace });
   if ("error" in live) {

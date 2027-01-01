@@ -487,3 +487,21 @@ test("plugin: belongs to a folder tool, which knows its folder; an agent's own s
     assert.equal(db.spec.plugin!.cwd, "./bin");
     assert.equal(db.spec.plugin!.scope, "workspace");
   }));
+
+test("a large plugin is not copied beside every one of many servers", () => {
+  const many = servers(Object.fromEntries(Array.from({ length: 25 }, (_, i) => [`s${i}`, { type: "stdio", command: "./run.sh" }])));
+  const big = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`data/${i}.txt`, "x".repeat(500_000)]));
+  const r = reviewPlugin(read({ ...PLUGIN, "mcp.json": many, "run.sh": "echo\n", ...big }), { target: "project" });
+  assert.ok(r.tools.length > 0 && r.tools.length < 12, String(r.tools.length));
+  assert.match(reasons(r), /too large to put beside this many/);
+});
+
+test("names that come to one folder are refused, and a file is never written over foldrun's own in another case", () =>
+  withData(() => {
+    install(HOOKED);
+    const near = { "plugin.json": manifest({ name: "acme-guard" }), "mcp.json": servers({ other: { type: "stdio", command: "npx", args: ["a@1.0.0"] } }) };
+    assert.match(planPluginImport("acme", DESK, reviewPlugin(read(near), { target: "project" })).refusal!, /too close/);
+    const r = reviewPlugin(read({ ...PLUGIN, "mcp.json": servers({ db: { type: "stdio", command: "./run.sh" } }), "run.sh": "echo\n", "TOOL.md": "x", "x/tool.md": "y" }), { target: "project" });
+    assert.deepEqual(r.tools[0]!.files.map((f) => f.path).filter((p) => /tool\.md/i.test(p)), ["x/tool.md"]);
+    assert.ok(r.findings.some((f) => f.file === "TOOL.md" && /writes a file of this name/.test(f.message)));
+  }));

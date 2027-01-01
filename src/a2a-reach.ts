@@ -19,7 +19,7 @@
 // Pure — fronts in, facts out, no fs — so the scanner (files), the platform's
 // write doors (before/after trees) and the dashboard read the same answer.
 
-import { PLUGIN_PLACES } from "./portable-hooks.ts";
+import { isPluginServer, PLUGIN_PLACES } from "./portable-hooks.ts";
 import { refList, refNames } from "./refs.ts";
 import { toolSort } from "./tool-sort.ts";
 import { TOOL_MAP, exactPlatformDenials, isRuntimeTool, isOwnToolRef, grantedOwnToolNames, toolDenials, deniedRef } from "./tool-names.ts";
@@ -163,8 +163,8 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
   for (const r of parseRemotes(front.remotes)) remotes[r.name] = r.card;
 
   const secrets = new Set(listOf(front.secrets));
-  const named = (v: unknown) => {
-    for (const m of (JSON.stringify(v ?? null) ?? "").matchAll(/\$\{([A-Z][A-Z0-9_]*)\}/g)) if (!PLUGIN_PLACES.has(m[1]!)) secrets.add(m[1]!);
+  const named = (v: unknown, except?: ReadonlySet<string>) => {
+    for (const m of (JSON.stringify(v ?? null) ?? "").matchAll(/\$\{([A-Z][A-Z0-9_]*)\}/g)) if (!except?.has(m[1]!)) secrets.add(m[1]!);
   };
   named(front.apis);
   // Every folder tool `tools:` names — ask-mode and disallowed ones too: the
@@ -178,7 +178,7 @@ export function agentReach(front: Record<string, unknown>, ctx: ReachContext = {
     if (!def) { toolSpecs[name] = "(resolved at run time)"; continue; }
     toolSpecs[name] = stable(def);
     for (const s of listOf(def.secrets)) if (SECRET_NAME.test(s)) secrets.add(s);
-    named(def);
+    named(def, isPluginServer(def) ? PLUGIN_PLACES : undefined);
   }
   // web denied: the runner reads none of its providers' keys (runner.ts).
   const webDenied = deniedRef({ name: "web" }, den);
