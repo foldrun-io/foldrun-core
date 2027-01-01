@@ -513,8 +513,8 @@ function toolFrom(server: string, name: string, raw: unknown, m: Manifest, forma
 
 /** The scanner over a tool file, and its command line read as a script. */
 function toolFindings(tool: PluginTool, file: string): SkillFinding[] {
-  const front = matter(tool.content).data as Obj;
-  const line = typeof front.command === "string" ? [front.command, ...((front.args as string[] | undefined) ?? [])].join(" ") : null;
+  const made = matter(tool.content).data as Obj;
+  const line = typeof made.command === "string" ? [made.command, ...((made.args as string[] | undefined) ?? [])].join(" ") : null;
   const scanned = [
     ...scanFiles([{ path: `tools/${tool.name}/tool.md`, content: tool.content }], { untrusted: true }),
     ...(line === null ? [] : scanFiles([{ path: `skills/${tool.name}/scripts/start.sh`, content: `${line}\n` }], { untrusted: true, skillImport: true })),
@@ -901,13 +901,13 @@ function uses(tenant: string, workspace: string, plugin: InstalledPlugin): Plugi
   for (const agent of fs.readdirSync(agents).sort()) {
     const bytes = bytesAt(agents, `${agent}/agent.md`);
     if (!bytes) continue;
-    let front: Obj;
+    let agentFront: Obj;
     try {
-      front = matter(bytes.toString("utf8")).data as Obj;
+      agentFront = matter(bytes.toString("utf8")).data as Obj;
     } catch {
       continue;
     }
-    const named = { skill: refNames(front.skills), tool: ownToolNames(front) };
+    const named = { skill: refNames(agentFront.skills), tool: ownToolNames(agentFront) };
     for (const p of plugin.parts) if (named[p.kind].includes(p.name)) out.push({ agent, kind: p.kind, name: p.name });
   }
   return out;
