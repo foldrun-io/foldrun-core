@@ -18,6 +18,7 @@
 
 import { BROWSE_ENVIRONMENT } from "./browse-environment.ts";
 import { BROWSER_APIS } from "./providers.ts";
+import { READY_SIZES, readySizeText } from "./resources.ts";
 import { EFFORT_LEVELS, EFFORT_ALIASES } from "./model-names.ts";
 export { EFFORT_LEVELS, EFFORT_ALIASES } from "./model-names.ts";
 
@@ -71,6 +72,8 @@ export interface FieldSpec {
   references?: SchemaKind;
   /** Known examples of a field that also accepts free text. */
   examples?: readonly string[];
+  /** The same examples as values, for a field that is an object: what its JSON Schema lists. */
+  exampleValues?: readonly unknown[];
   /** Another function validates this field in full and is the one place
    *  that does; the schema only says the field exists. */
   validated?: boolean;
@@ -222,7 +225,7 @@ const AGENT: FieldSpec[] = [
   ...STEP_CAPS,
   MODEL,
   MODEL_EFFORT,
-  { ...COMPUTE, help: "{vcpu, memory, disk} for this agent’s sandbox; only narrows the flow, project and organization limits" },
+  { ...COMPUTE, examples: READY_SIZES.map(readySizeText), exampleValues: READY_SIZES.map((s) => ({ vcpu: s.vcpu, memory: `${s.memGiB}Gi` })), help: "{vcpu, memory, disk} for this agent’s sandbox; only narrows the flow, project and organization limits" },
   { key: "media", type: "string", values: ["text", "as-is"], help: "what an image handed to it becomes: text (the default — read on foldrun's servers, no image tokens) or as-is (it looks at the image itself: UIs, charts, designs); recordings and documents are always read into text" },
   { key: "permissionMode", place: "grants", type: "string", values: ["plan"], help: "plan = read-only; no other mode changes anything here" },
   { key: "tools", place: "grants", references: "tool", type: ["list", "string"], help: "the one grant list" },
