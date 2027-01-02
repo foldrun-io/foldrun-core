@@ -25,8 +25,10 @@
 //   · a list is the values allowed (any of them); a scalar is the one value;
 //   · an operator object — only the keys in, not_in, exists, starts_with,
 //     ends_with, contains — says it explicitly; the last three compare text
-//     (case-sensitive) and never run a regular expression, so a body a
-//     sender crafts cannot make one backtrack for minutes;
+//     (case-sensitive, but for a file ending in `paths`: `.mp4` is `.MP4`), take one
+//     text or a list of them (any will do), and never run a regular
+//     expression, so a body a sender crafts cannot make one backtrack for
+//     minutes;
 //   · strings compare exactly and case-sensitively, numbers numerically
 //     (1 equals 1.0), booleans and null as themselves;
 //   · a field that is missing fails `in`, a value and the text operators, and passes
@@ -150,9 +152,11 @@ function checkOperators(op: Record<string, unknown>, at: string): string[] {
     out.push(`filter: ${at} — exists: false cannot also require a value`);
   }
   for (const k of texts) {
-    const v = op[k];
-    if (typeof v !== "string" || !v) out.push(`filter: ${at} — ${k}: is text, e.g. \`${k}: "refs/heads/"\``);
-    else if (v.length > FILTER_LIMITS.textChars) out.push(`filter: ${at} — ${k}: is longer than ${FILTER_LIMITS.textChars} characters`);
+    const list = Array.isArray(op[k]) ? (op[k] as unknown[]) : [op[k]];
+    if (!list.length) out.push(`filter: ${at} — ${k} is empty, so nothing could ever match`);
+    if (list.length > FILTER_LIMITS.values) out.push(`filter: ${at} — ${k} has ${list.length} values, at most ${FILTER_LIMITS.values}`);
+    if (list.some((v) => typeof v !== "string" || !v)) out.push(`filter: ${at} — ${k}: is text, or a list of texts, e.g. \`${k}: ${k === "ends_with" ? "[.mp4, .mov]" : '"refs/heads/"'}\``);
+    if (list.some((v) => typeof v === "string" && v.length > FILTER_LIMITS.textChars)) out.push(`filter: ${at} — ${k}: is longer than ${FILTER_LIMITS.textChars} characters`);
   }
   return out;
 }
@@ -165,8 +169,13 @@ export interface FilterVerdict {
 
 const MISSING = Symbol("missing");
 
+/** In a storage trigger's `paths`, a file ending (`.mp4`) is the same in any case: phones write `.MP4` and `.MOV`. */
+const FILE_ENDING_RE = /^\.[a-z0-9]{1,10}$/i;
+const endsWith = (text: string, end: string, file: boolean) =>
+  file && FILE_ENDING_RE.test(end) ? text.slice(-end.length).toLowerCase() === end.toLowerCase() : text.endsWith(end);
+
 /** One field's value against one leaf of the pattern. */
-function leafMatches(value: unknown, cond: unknown, at: string): FilterVerdict {
+function leafMatches(value: unknown, cond: unknown, at: string, files: boolean): FilterVerdict {
   // An operator object.
   if (isOperatorObject(cond)) {
     if (cond.exists !== undefined) {
@@ -189,10 +198,10 @@ function leafMatches(value: unknown, cond: unknown, at: string): FilterVerdict {
       const want = cond[k];
       if (want === undefined) continue;
       if (value === MISSING) return { match: false, reason: `${at} is missing` };
-      const w = String(want);
+      const wanted = (Array.isArray(want) ? want : [want]).map(String).filter(Boolean);
       const texts = values.filter((v) => typeof v === "string" || typeof v === "number").map(String);
-      const hit = texts.some((t) => (k === "starts_with" ? t.startsWith(w) : k === "ends_with" ? t.endsWith(w) : t.includes(w)));
-      if (!hit) return { match: false, reason: `${at} is ${show(value)}, which does not ${TEXT_VERB[k]} ${show(w)}` };
+      const hit = wanted.some((w) => texts.some((t) => (k === "starts_with" ? t.startsWith(w) : k === "ends_with" ? endsWith(t, w, files && at === "paths") : t.includes(w))));
+      if (!hit) return { match: false, reason: `${at} is ${show(value)}, which does not ${TEXT_VERB[k]} ${wanted.map(show).join(" or ")}` };
     }
     return { match: true, reason: "matched" };
   }
@@ -209,7 +218,7 @@ function leafMatches(value: unknown, cond: unknown, at: string): FilterVerdict {
   };
 }
 
-function nodeMatches(payload: unknown, pattern: Record<string, unknown>, where: string, depth: number): FilterVerdict {
+function nodeMatches(payload: unknown, pattern: Record<string, unknown>, where: string, depth: number, files: boolean): FilterVerdict {
   if (depth > FILTER_LIMITS.depth) return { match: false, reason: `the filter nests deeper than ${FILTER_LIMITS.depth} levels` };
   for (const [key, cond] of Object.entries(pattern)) {
     const at = where ? `${where}.${key}` : key;
@@ -224,14 +233,14 @@ function nodeMatches(payload: unknown, pattern: Record<string, unknown>, where: 
       if (!Array.isArray(value) && !isPlainObject(value)) return { match: false, reason: `${at} is ${show(value)}, not an object` };
       if (Array.isArray(value)) {
         const objects = value.filter(isPlainObject);
-        if (objects.some((o) => nodeMatches(o, cond, at, depth + 1).match)) continue;
+        if (objects.some((o) => nodeMatches(o, cond, at, depth + 1, files).match)) continue;
         return { match: false, reason: `no item of ${at} matches` };
       }
-      const inner = nodeMatches(value, cond, at, depth + 1);
+      const inner = nodeMatches(value, cond, at, depth + 1, files);
       if (!inner.match) return inner;
       continue;
     }
-    const leaf = leafMatches(value, cond, at);
+    const leaf = leafMatches(value, cond, at, files);
     if (!leaf.match) return leaf;
   }
   return { match: true, reason: "matched" };
@@ -240,14 +249,15 @@ function nodeMatches(payload: unknown, pattern: Record<string, unknown>, where: 
 /**
  * Does this payload pass this filter? No filter passes everything. A filter
  * the check would refuse never matches — it fails closed, so a typo holds
- * deliveries back instead of letting all of them through.
+ * deliveries back instead of letting all of them through. `trigger` is the
+ * flow's: a storage delivery's file endings match in any case.
  */
-export function matchFilter(filter: unknown, payload: unknown): FilterVerdict {
+export function matchFilter(filter: unknown, payload: unknown, trigger?: string | null): FilterVerdict {
   if (filter === undefined || filter === null) return { match: true, reason: "no filter" };
   const problems = checkFilter(filter);
   if (problems.length) return { match: false, reason: `the filter cannot be read: ${problems[0].replace(/^filter: /, "")}` };
   if (!isPlainObject(payload)) return { match: false, reason: "the delivery is not a JSON object, so no field can match" };
-  return nodeMatches(payload, filter as Record<string, unknown>, "", 1);
+  return nodeMatches(payload, filter as Record<string, unknown>, "", 1, trigger === "storage");
 }
 
 /** A webhook body as the filter reads it: its JSON, or null when it is not

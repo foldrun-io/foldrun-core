@@ -14,6 +14,7 @@
 import type { FlowInfo, FlowStep } from "./store.ts";
 import { stepGateConflicts, whenRowsPath } from "./store.ts";
 import { timezoneProblem } from "./clock.ts";
+import { parseDateTime } from "./flow-option-values.ts";
 import { FILTERABLE_TRIGGERS } from "./trigger-filter.ts";
 import { contextStepWarnings } from "./step-reuse.ts";
 
@@ -22,7 +23,7 @@ import { contextStepWarnings } from "./step-reuse.ts";
 const SUBFLOW_DROPPED: [keyof FlowStep, string][] = [
   ["approve", "an approval (!)"], ["when", "when:"], ["case", "case:"], ["else", "else:"],
   ["retry", "retry:"], ["timeout", "timeout:"], ["verify", "verify:"],
-  ["onFail", "on-fail:"], ["waitSecs", "wait:"], ["waitFor", "wait:"],
+  ["onFail", "on-fail:"], ["waitSecs", "wait:"], ["waitTill", "wait:"], ["waitFor", "wait:"],
   ["ask", "ask:"], ["preview", "preview:"], ["delegate", "delegate:"], ["loop", "loop:"],
   ["until", "until:"], ["each", "each:"], ["max", "max:"], ["output", "output:"],
   ["schema", "schema:"], ["parallel", "parallel:"], ["maxTurns", "max_turns:"], ["limits", "limits:"],
@@ -425,6 +426,21 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
           "a timeout, a crash, a provider error after the first send — is retried and may repeat " +
           "what it already did. Make the send idempotent (check a ledger before sending), or drop retry:.",
       });
+    }
+
+    // `wait: until <field>` reads the same DATA. Nobody before it returning any is a run that fails there.
+    if (step.waitTill !== undefined && parseDateTime(step.waitTill) === undefined && !step.problems?.some((p) => p.startsWith("wait:"))) {
+      const earlier = flow.steps.filter((s) => s.group < step.group);
+      if (!earlier.some((s) => s.output === "json" || s.subflow)) {
+        warnings.push({
+          step: i,
+          line: step.line,
+          message: `"${step.subflow ?? step.agent}" waits until ${step.waitTill} but no agent before it returns data`,
+          detail:
+            "wait: until <field> reads the time from the JSON an agent with `output: json` returned. Give the agent " +
+            "before this one output: json, or write the date and time here: wait: until 2027-01-03T19:00.",
+        });
+      }
     }
 
     // `each: items` fans out over DATA, and only an `output: json` step in

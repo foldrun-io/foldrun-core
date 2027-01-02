@@ -36,7 +36,7 @@ export function reuseStepProblems(step: FlowStep): string[] {
   if (step.run !== undefined) no("run:", "a command's effects are outside what is kept");
   if (step.approve) no("approve", "a person's decision is not replayed");
   if (step.ask !== undefined) no("ask:", "a person's answer is not replayed");
-  if (step.waitFor !== undefined || step.waitSecs !== undefined) no("wait:", "a reused answer does not wait");
+  if (step.waitFor !== undefined || step.waitSecs !== undefined || step.waitTill !== undefined) no("wait:", "a reused answer does not wait");
   if (step.delegate?.length) no("delegate:", "another agent's work is not pinned");
   if (step.loop !== undefined || step.until !== undefined) no("loop:/until:", "a loop asks again by design");
   if (step.each !== undefined) no("each:", "every instance would read the same inputs:; write one agent line per item with its own paths");

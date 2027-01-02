@@ -548,7 +548,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "limits", type: "object", validated: true, help: "call limits for this agent in this flow, combined with inherited ceilings, key by key (`{web.search: 10, generate.pdf: 3}`)" },
   { key: "on-fail", references: "agent", type: "string", linkedName: true, validated: true, help: "the agent ([[name]]) that takes over when this agent fails" },
   { key: "onfail", references: "agent", type: "string", linkedName: true, validated: true, legacy: true, help: "the older spelling of on-fail" },
-  { key: "wait", type: ["string", "number"], examples: ["event"], validated: true, help: "pause first (seconds, `90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
+  { key: "wait", type: ["string", "number"], examples: ["event", "until publish_at"], validated: true, help: "pause first (seconds, `90s`, `30m`, `4h`, `3d`), `until` a time (a date and time, or the field of the previous agent's JSON that holds one), or `event`: hold until the run's event URL is called" },
   { key: "preview", pathValue: "storage-list", type: "string", validated: true, help: "what the approval box shows: paths under storage/, comma-separated, globs allowed" },
   { key: "delegate", references: "agent", type: "string", linkedName: true, validated: true, help: "who this agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
   { key: "inputs", pathValue: "project-list", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: project/… paths or globs, comma-separated, or none. Large stored files it does not name are not brought into its sandbox" },
