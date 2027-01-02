@@ -171,6 +171,19 @@ export function grantsBrowsing(scripts: { name: string }[], env: Record<string, 
 }
 
 /** Fill omitted dimensions from the baseline, then apply all sandbox ceilings. */
+/** FOLDRUN_RUNNER_BIG_MEMORY, `13Gi:4`: a sandbox with more memory than the
+ *  first figure holds at least the second in vCPU (owner, 2 Jan 2027: 1 vCPU
+ *  with 32 GiB takes a whole big server and pays for a small part of it).
+ *  Unset, as on a laptop or a self-hosted install: no such rule. */
+function bigMemoryRule(): { memGiB: number; vcpu: number } | null {
+  const raw = platform.setting("FOLDRUN_RUNNER_BIG_MEMORY")?.trim();
+  if (!raw) return null;
+  const [memory, cores, ...more] = raw.split(":");
+  const rule = { memGiB: presetGiB(memory), vcpu: Number(cores) };
+  if (more.length || !(rule.memGiB > 0 && Number.isFinite(rule.memGiB) && rule.vcpu > 0 && Number.isFinite(rule.vcpu))) throw new Error("invalid FOLDRUN_RUNNER_BIG_MEMORY: write 13Gi:4");
+  return rule;
+}
+
 export function resolveAgentCompute(size: Size, agent: ComputeAsk, ceilings: readonly CapLayer[], browsing = false): StepLimits {
   const base = computeOfClass(size);
   if (browsing && agent.memGiB === undefined) {
@@ -182,5 +195,12 @@ export function resolveAgentCompute(size: Size, agent: ComputeAsk, ceilings: rea
     { source: "sandbox", values: { ...base, ...agent } },
     ...ceilings,
   ]);
+  const rule = bigMemoryRule();
+  if (rule && values.memGiB > rule.memGiB && values.vcpu < rule.vcpu) {
+    // Under a ceiling that has no such cores, the memory comes down instead.
+    const most = resolveCaps(ceilings).values.vcpu;
+    if (most === undefined || most >= rule.vcpu) values.vcpu = rule.vcpu;
+    else values.memGiB = rule.memGiB;
+  }
   return { cpus: String(values.vcpu), memory: inGiB(values.memGiB), disk: inGiB(values.diskGiB) };
 }
