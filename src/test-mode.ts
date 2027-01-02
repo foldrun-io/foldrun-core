@@ -333,7 +333,7 @@ export function restoreDivertedDirs(
  * whether a file is fresh answers for the step that wrote it. Returns the
  * workspace-relative paths laid over.
  */
-export function overlayTestWrites(wsCopy: string, from: string): string[] {
+export function overlayTestWrites(wsCopy: string, from: string, leftOut: ReadonlySet<string> = new Set()): string[] {
   const laid: string[] = [];
   for (const dir of TEST_DIVERTED_DIRS) {
     const root = path.join(/*turbopackIgnore: true*/ from, dir);
@@ -343,6 +343,12 @@ export function overlayTestWrites(wsCopy: string, from: string): string[] {
       const abs = path.join(entry.parentPath, entry.name);
       const rel = path.relative(from, abs).replaceAll("\\", "/");
       const dest = path.join(wsCopy, rel);
+      // Not named by the step's inputs: (step-storage.ts), and so not there,
+      // the project's older version of it neither.
+      if (leftOut.has(path.relative(from, abs).split(path.sep).join("/"))) {
+        fs.rmSync(dest, { force: true });
+        continue;
+      }
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(abs, dest);
       const st = fs.statSync(abs);

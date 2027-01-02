@@ -551,7 +551,7 @@ export const STEP_OPTIONS: readonly FieldSpec[] = [
   { key: "wait", type: ["string", "number"], examples: ["event"], validated: true, help: "pause first (seconds, `90s`, `30m`, `4h`, `3d`), or `event`: hold until the run's event URL is called" },
   { key: "preview", pathValue: "storage-list", type: "string", validated: true, help: "what the approval box shows: paths under storage/, comma-separated, globs allowed" },
   { key: "delegate", references: "agent", type: "string", linkedName: true, validated: true, help: "who this agent may hand follow-up work to (up to 5): it ends its reply naming its picks, or none, and they run next" },
-  { key: "inputs", pathValue: "project-list", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: project/… paths or globs, comma-separated, or none" },
+  { key: "inputs", pathValue: "project-list", type: "string", examples: ["none"], validated: true, help: "the project files the agent works from: project/… paths or globs, comma-separated, or none. Large stored files it does not name are not brought into its sandbox" },
   { key: "context", type: "string", values: ["all", "inputs"], validated: true, help: "inputs: hand the agent its instruction and inputs: only, not the earlier results" },
   { key: "reuse", type: "boolean", validated: true, help: "a read-only checker given exactly what an earlier run had takes that answer: nothing runs" },
 ];
