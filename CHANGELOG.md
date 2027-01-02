@@ -13,6 +13,35 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [104.0.0] — 2027-01-02
+
+### Breaking changes
+
+- a flow line with inputs: no longer sees large stored files it does not name; name them, or drop inputs: to be given everything. (58b0cad)
+
+### Widened in the public API
+
+Declarations that only widened — optional members or trailing parameters added, nothing removed or retyped. Any other change to a declaration is counted as a break (scripts/surface-change.mjs).
+
+- `FlowStep` from `@foldrun/core`
+- `StepRecord` from `@foldrun/core`
+- `matchFilter` from `@foldrun/core`
+
+### New in the public API
+
+- `parseWaitUntil` from `@foldrun/core`
+- `WAIT_VALUES` from `@foldrun/core`
+
+### flows
+
+- one save for a group that waits until a time ([082b7dd](https://github.com/foldrun-io/foldrun-core/commit/082b7dd))
+- a wait: until that was never read is not handed to on-fail: ([5358ea6](https://github.com/foldrun-io/foldrun-core/commit/5358ea6))
+- wait: until a time, and a filter takes several file endings ([80a9c21](https://github.com/foldrun-io/foldrun-core/commit/80a9c21))
+
+### runs
+
+- a step is given only the large stored files its inputs: names ([58b0cad](https://github.com/foldrun-io/foldrun-core/commit/58b0cad))
+
 ## [103.2.0] — 2027-01-01
 
 ### Widened in the public API
