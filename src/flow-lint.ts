@@ -14,7 +14,7 @@
 import type { FlowInfo, FlowStep } from "./store.ts";
 import { stepGateConflicts, whenRowsPath } from "./store.ts";
 import { timezoneProblem } from "./clock.ts";
-import { parseDateTime } from "./flow-option-values.ts";
+import { dataBefore, parseDateTime } from "./flow-option-values.ts";
 import { FILTERABLE_TRIGGERS } from "./trigger-filter.ts";
 import { contextStepWarnings } from "./step-reuse.ts";
 
@@ -430,8 +430,7 @@ export function lintFlow(flow: FlowInfo, known?: KnownNames): FlowWarning[] {
 
     // `wait: until <field>` reads the same DATA. Nobody before it returning any is a run that fails there.
     if (step.waitTill !== undefined && parseDateTime(step.waitTill) === undefined && !step.problems?.some((p) => p.startsWith("wait:"))) {
-      const earlier = flow.steps.filter((s) => s.group < step.group);
-      if (!earlier.some((s) => s.output === "json" || s.subflow)) {
+      if (!dataBefore(flow.steps, step.group)) {
         warnings.push({
           step: i,
           line: step.line,

@@ -30,7 +30,7 @@ export function parseDateTime(text: string): { wall: number; offset: number | nu
   if (/^z$/i.test(m[8])) return { wall, offset: 0 };
   const hh = Number(m[8].slice(1, 3));
   const mm = Number(m[8].slice(-2));
-  if (hh > 14 || mm > 59) return undefined;
+  if (hh > 14 || mm > 59 || (hh === 14 && mm > 0)) return undefined;
   return { wall, offset: (m[8][0] === "-" ? -1 : 1) * (hh * 60 + mm) };
 }
 
@@ -44,6 +44,10 @@ export function parseWaitUntil(value: string): { at: string } | { field: string 
   if (WAIT_FIELD_RE.test(when)) return { field: when };
   return { problem: "until is followed by a date and time (2027-01-03T19:00), or the field of the previous agent's JSON that holds one (publish_at)" };
 }
+
+/** Can an agent of `group` read a time (or a list) from the JSON of one before it? */
+export const dataBefore = (steps: { group: number; output?: string; subflow?: string }[], group: number): boolean =>
+  steps.some((s) => s.group < group && (s.output === "json" || !!s.subflow));
 
 /** What a `wait:` value may be, in one line. */
 export const WAIT_VALUES = "event, or a duration: 90s, 30m, 4h, 3d, or until a time: until 2027-01-03T19:00, until publish_at";

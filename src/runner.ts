@@ -9929,15 +9929,16 @@ function driveRunInner(
           if ("problem" in due) {
             s.status = "failed";
             s.events.push({ t, type: "error", text: due.problem });
+            save();
             continue;
           }
           s.waitUntil = new Date(due.at).toISOString();
           const ahead = due.at > Date.now();
           sleeps ||= ahead;
           s.events.push({ t, type: "info", text: ahead ? `waiting until ${s.waitUntil} (wait: until ${s.waitTill})` : `wait: until ${s.waitTill} — ${s.waitUntil} has passed, starting now` });
+          save();
         }
-        save();
-        if (sleeps) continue;
+        if (sleeps) continue; // the loop's top saves it, and parks
 
         // Approval gate — pause the whole run until a human decides. The run
         // record is the queue: it sits in awaiting-approval until the API
@@ -11129,6 +11130,13 @@ function driveRunInner(
               type: "info",
               text: `not handing to [[${step.onFail}]] (on-fail): this agent needs an approval, answer or event it never got`,
             });
+            save();
+            return;
+          }
+          // Nor one whose `wait: until` was never read: the rescuer would do
+          // the work now, which is what the wait was there to prevent.
+          if (step.waitTill !== undefined && !step.waitUntil) {
+            step.events.push({ t: new Date().toISOString(), type: "info", text: `not handing to [[${step.onFail}]] (on-fail): the time this agent waits for could not be read` });
             save();
             return;
           }

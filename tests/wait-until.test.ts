@@ -25,7 +25,7 @@ test("a written time: its own offset, else the zone's clock, across a change of 
   assert.equal(iso("2027-03-14T02:30", "America/New_York"), "2027-03-14T07:30:00.000Z", "an hour that does not exist: 03:30");
   assert.equal(iso("2027-03-14T03:30", "America/New_York"), "2027-03-14T07:30:00.000Z", "after the change");
   assert.equal(iso("2027-11-07T01:30", "America/New_York"), "2027-11-07T05:30:00.000Z", "the first of two");
-  for (const bad of ["2027-01-03", "19:00", "2027-02-30T10:00", "2027-01-03T25:00", "2027-13-01T10:00", "2027-01-03T19:00+15:00", "tomorrow", ""]) {
+  for (const bad of ["2027-01-03", "19:00", "2027-02-30T10:00", "2027-01-03T25:00", "2027-13-01T10:00", "2027-01-03T19:00+15:00", "2027-01-03T19:00+14:59", "2027-01-03T19:00-14:30", "tomorrow", ""]) {
     assert.equal(iso(bad, "UTC"), undefined, bad);
   }
 });
@@ -133,6 +133,14 @@ test("a time nobody can read fails the run; the agent never starts", async () =>
     assert.equal(run.status, "failed");
     assert.equal(run.steps[1].status, "failed");
     assert.match(run.steps[1].events.map((e) => e.text).join("\n"), /it holds "soon", not a date and time/);
+  });
+});
+
+test("its on-fail: agent never does the work early either", async () => {
+  await drive({}, { onFail: "a" }, (run) => {
+    assert.equal(run.status, "failed");
+    assert.equal(run.steps.length, 2, "no rescuer was added");
+    assert.match(run.steps[1].events.map((e) => e.text).join("\n"), /not handing to \[\[a\]\]/);
   });
 });
 
