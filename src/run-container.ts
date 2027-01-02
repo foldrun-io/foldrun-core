@@ -1195,14 +1195,24 @@ const emit = (type, text, extra) => {
 // exposes some of these files and not others depending on version, and a
 // metric we cannot read is null, never guessed. Reservation is what is
 // billed; these exist so the reservation can be right-sized.
+// gVisor keeps no high-water mark of memory (its cgroup has the usage now and
+// no more), so read at the end it was what the finished step still held: a
+// video render on 8 cores showed 0.23 GiB (2 Jan 2027). Sampled while the
+// step runs instead, and the largest kept.
+let sampledPeak = 0;
+const sampleMemory = () => {
+  try { sampledPeak = Math.max(sampledPeak, Number(fs.readFileSync("/sys/fs/cgroup/memory/memory.usage_in_bytes", "utf8").trim()) || 0); } catch { /* cgroup v2: memory.peak says it */ }
+};
+sampleMemory();
+setInterval(sampleMemory, 1000).unref();
 function readActuals() {
   // fs from the module's own import — the driver is ESM, and a require()
   // here threw on every call, silently nulling every metric it guarded.
   const read = (p) => { try { return fs.readFileSync(p, "utf8"); } catch { return null; } };
   // Two cgroup dialects: v2 (cpu.stat, microseconds; memory.peak) on a
   // plain runtime, v1-style controllers under gVisor (cpuacct.usage,
-  // NANOseconds; memory.max_usage_in_bytes) — probed on the real cluster,
-  // not assumed. Whichever answers wins; both silent means null.
+  // NANOseconds; memory.usage_in_bytes, sampled above) — probed on the
+  // real cluster, not assumed. Whichever answers wins; both silent means null.
   const cpuStat = read("/sys/fs/cgroup/cpu.stat");
   const usage = cpuStat?.match(/^usage_usec (\\d+)/m);
   const cpuacctNs = usage ? NaN : Number(read("/sys/fs/cgroup/cpuacct/cpuacct.usage")?.trim());
@@ -1211,10 +1221,10 @@ function readActuals() {
   // busy time means the step wanted more cores than its class gives.
   const throttledUs = cpuStat?.match(/^throttled_usec (\\d+)/m);
   const throttledNs = throttledUs ? null : read("/sys/fs/cgroup/cpu/cpu.stat")?.match(/^throttled_time (\\d+)/m);
+  sampleMemory();
   const peak =
     read("/sys/fs/cgroup/memory.peak") ??
-    read("/sys/fs/cgroup/memory/memory.max_usage_in_bytes") ??
-    read("/sys/fs/cgroup/memory/memory.usage_in_bytes");
+    read("/sys/fs/cgroup/memory/memory.max_usage_in_bytes");
   let rx = 0, tx = 0, sawNet = false;
   const net = read("/proc/net/dev");
   if (net) {
@@ -1229,7 +1239,7 @@ function readActuals() {
       : Number.isFinite(cpuacctNs) && cpuacctNs > 0
         ? cpuacctNs / 1e9
         : null,
-    peakMemBytes: peak ? Number(peak.trim()) || null : null,
+    peakMemBytes: (peak ? Number(peak.trim()) : sampledPeak) || null,
     throttledSecs: throttledUs ? Number(throttledUs[1]) / 1e6 : throttledNs ? Number(throttledNs[1]) / 1e9 : null,
     rxBytes: sawNet ? rx : null,
     txBytes: sawNet ? tx : null,
