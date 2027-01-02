@@ -13,6 +13,14 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [104.2.0] — 2027-01-02
+
+- fix(runs): a step's recorded memory is its highest, not what was left at the end ([115e9b1](https://github.com/foldrun-io/foldrun-core/commit/115e9b1))
+
+### compute
+
+- over 13 GiB of memory comes with at least 4 vCPU where the install says so ([df1eb73](https://github.com/foldrun-io/foldrun-core/commit/df1eb73))
+
 ## [104.1.0] — 2027-01-02
 
 ### New in the public API
