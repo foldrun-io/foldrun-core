@@ -13,6 +13,17 @@ description of a change anyone is going to write, so they are the source.
 
 <!-- releases -->
 
+## [104.1.0] — 2027-01-02
+
+### New in the public API
+
+- `READY_SIZES` from `@foldrun/core/resources`
+- `readySizeText` from `@foldrun/core/resources`
+
+### compute
+
+- ready sizes, offered first by every editor ([5476454](https://github.com/foldrun-io/foldrun-core/commit/5476454))
+
 ## [104.0.0] — 2027-01-02
 
 ### Breaking changes
