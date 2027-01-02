@@ -21,7 +21,7 @@
 // Pure: string in, string out. The caller reads and writes the file.
 
 import { assertSafeName } from "./places.ts";
-import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, splitInputs, STEP_OPTION_KEYS, removedStepOption, parseRetry, STEP_RE, unquote, whenRowsPath, normalizeUntilLine, MARKDOWN_BLOCK_RE, stepGateConflicts, type FlowStep } from "./store.ts";
+import { parseFlow, addFlowStep, reorderFlowSteps, parseWait, parseWaitUntil, WAIT_VALUES, splitInputs, STEP_OPTION_KEYS, removedStepOption, parseRetry, STEP_RE, unquote, whenRowsPath, normalizeUntilLine, MARKDOWN_BLOCK_RE, stepGateConflicts, type FlowStep } from "./store.ts";
 import { STEP_OPTIONS } from "./frontmatter-fields.ts";
 import { parseStepLimits } from "./limits.ts";
 import { joinGroup, splitToRail, type Groups } from "./arrange.ts";
@@ -173,7 +173,11 @@ function checkOption(key: RuleOptionKey, value: string) {
       break;
     }
     case "wait":
-      if (!/^event$/i.test(value) && parseWait(value) === undefined) throw new Error("wait: is event, or a duration: 90s, 30m, 4h, 3d");
+      {
+        const till = parseWaitUntil(value);
+        if (till && "problem" in till) throw new Error(`wait: ${till.problem}`);
+        if (!till && !/^event$/i.test(value) && parseWait(value) === undefined) throw new Error(`wait: is ${WAIT_VALUES}`);
+      }
       break;
     case "each":
       if (!/^(lines|items|rows of \S.*)$/.test(value)) throw new Error("each: is lines, items, or rows of <path>");

@@ -173,3 +173,22 @@ test("the laptop's gate refuses a flow that dedupes and debounces, as the platfo
   const plain = parseFlow("g.md", "---\ntrigger: storage\npath: in/\ndebounce: 30s\nidempotency: none\n---\n\n1. [[a]] — go\n");
   assert.deepEqual(await platform.admitTrigger("t", "w", plain, { fields: { by: "upload", paths: ["in/a.csv"] } }), { admit: true });
 });
+
+test("a text test takes a list, and a file ending is the same in capitals", () => {
+  const video = { paths: { ends_with: [".mp4", ".mov"] } };
+  const landed = (...paths: string[]) => matchFilter(video, { by: "ana", paths }, "storage");
+  assert.deepEqual(checkFilter(video), []);
+  assert.equal(landed("inputs/a.mp4").match, true);
+  assert.equal(landed("inputs/IMG_1.MOV").match, true, "as a phone writes it");
+  assert.equal(landed("inputs/a.jpg", "inputs/b.mov").match, true, "any file that landed");
+  assert.equal(landed("inputs/a.jpg").match, false);
+  assert.equal(landed("inputs/mp4").match, false);
+  assert.match(landed("inputs/a.jpg").reason, /does not end with "\.mp4" or "\.mov"/);
+  assert.equal(matchFilter({ name: { ends_with: "na" } }, { name: "ANNA" }).match, false, "other text keeps its case");
+  assert.equal(matchFilter({ paths: { ends_with: ".prod" } }, { paths: ["release.PROD"] }, "webhook").match, false, "a storage trigger's paths only");
+  assert.equal(matchFilter({ ref: { ends_with: ".prod" } }, { ref: "release.PROD" }).match, false, "and so does one that only looks like a file");
+  assert.equal(matchFilter({ ref: { starts_with: ["release/", "hotfix/"] } }, { ref: "hotfix/1" }).match, true);
+  assert.equal(matchFilter({ ref: { contains: [] } }, { ref: "x" }).match, false, "an empty list matches nothing");
+  assert.match(checkFilter({ paths: { ends_with: [] } }).join(), /nothing could ever match/);
+  assert.match(checkFilter({ paths: { ends_with: [".mp4", 3] } }).join(), /is text, or a list of texts/);
+});

@@ -551,7 +551,7 @@ const local: PlatformHooks = {
       return { admit: false, reason: "quarantined", detail: KEYED_DEBOUNCE_PROBLEM };
     }
     if (flow.filter == null || opts?.fields === undefined) return { admit: true };
-    const v = matchFilter(flow.filter, opts.fields);
+    const v = matchFilter(flow.filter, opts.fields, flow.trigger);
     return v.match ? { admit: true } : { admit: false, reason: "filtered", detail: `filter: ${v.reason} — no run started` };
   },
   async rollbackTrigger() {},

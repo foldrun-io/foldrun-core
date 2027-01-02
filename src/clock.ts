@@ -15,6 +15,8 @@
 // wins for that level and everything under it. A value nothing can read
 // never fails a step — it falls through to the next level and says so once.
 
+import { parseDateTime } from "./flow-option-values.ts";
+
 /** A zone the runtime can actually use: the name Intl understands, and the
  *  value to put in `TZ` for the shell and Node inside the sandbox. They are
  *  the same for an IANA name and differ for a fixed offset. */
@@ -136,6 +138,26 @@ export function resolveClock(levels: ZoneLevel[], env = process.env.FOLDRUN_TIME
   }
   for (const b of bad) problems.push(`${b} — using UTC instead`);
   return { timezone: "UTC", tz: "UTC", source: "default", problems };
+}
+
+/** The moment a written date and time names, in ms: by its own offset, else on that zone's clock. Undefined when it
+ *  is not a date and time. An hour the clocks skip is read as the hour after; one they repeat, as the first. */
+export function instantOf(text: string, timeZone: string): number | undefined {
+  const read = parseDateTime(text);
+  if (!read) return undefined;
+  if (read.offset !== null) return read.wall - read.offset * 60_000;
+  const clock = new Intl.DateTimeFormat("en-US", {
+    timeZone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric",
+  });
+  const offsetAt = (ms: number) => {
+    const p = Object.fromEntries(clock.formatToParts(ms).map((x) => [x.type, Number(x.value)]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
+  };
+  // The offsets a day either side are the two it can have across a change of clocks.
+  const before = offsetAt(read.wall - 86_400_000);
+  const after = offsetAt(read.wall + 86_400_000);
+  for (const off of [before, after]) if (offsetAt(read.wall - off) === off) return read.wall - off;
+  return read.wall - before;
 }
 
 /** YYYY-MM-DD in a timezone — the date the step believes it is. */

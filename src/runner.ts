@@ -189,6 +189,7 @@ import { isPlatformPath } from "./store.ts";
 import { checkVerify } from "./step-exec.ts";
 import { inputsNote, type RunInputFile } from "./run-inputs.ts";
 import { textCandidates } from "./input-text.ts";
+import { resolveWaitUntil } from "./wait-until.ts";
 import { resolveClock, localDate, type ClockChoice } from "./clock.ts";
 import { restoreTestWrites, saveTestWrites } from "./test-writes-store.ts";
 import { NO_PLAN } from "./model-env.ts";
@@ -8149,6 +8150,7 @@ export function buildFlowRun(
       max: s.max,
       onFail: s.onFail,
       waitSecs: s.waitSecs,
+      ...(s.waitTill !== undefined ? { waitTill: s.waitTill } : {}),
       waitFor: s.waitFor,
       ask: s.ask,
       preview: s.preview,
@@ -9667,7 +9669,7 @@ function driveRunInner(
         // "wait: 3d" means three days after the previous group finished,
         // surviving restarts because the deadline is stamped on the record.
         for (const s of group) {
-          if (s.status === "pending" && s.waitSecs && !s.waitUntil) {
+          if (s.status === "pending" && s.waitSecs && s.waitTill === undefined && !s.waitUntil) {
             s.waitUntil = new Date(Date.now() + s.waitSecs * 1000).toISOString();
             s.events.push({
               t: new Date().toISOString(),
@@ -9912,6 +9914,33 @@ function driveRunInner(
           }
           save();
         }
+
+        // `wait: until <when>` — read here, once `when:` and `case:` have
+        // said which agents run: a branch not taken has no time to wait for.
+        // Stamped like a `wait:` (the loop's top parks the run), so a restart
+        // keeps the deadline. Unreadable fails the agent: never early.
+        let sleeps = false;
+        let read = false;
+        for (const s of freshGroup) {
+          if (s.status !== "pending" || s.waitTill === undefined || s.waitUntil || isSplicedRecord(s)) continue;
+          const aDir = path.join(pDir, "agents", s.agent);
+          const zone = agentClock(aDir, tenant, readFrontmatter(path.join(aDir, "agent.md")), flowTimezone).timezone;
+          const due = resolveWaitUntil(s.waitTill, ctxData, zone);
+          const t = new Date().toISOString();
+          if ("problem" in due) {
+            s.status = "failed";
+            s.events.push({ t, type: "error", text: due.problem });
+            read = true;
+            continue;
+          }
+          s.waitUntil = new Date(due.at).toISOString();
+          const ahead = due.at > Date.now();
+          sleeps ||= ahead;
+          s.events.push({ t, type: "info", text: ahead ? `waiting until ${s.waitUntil} (wait: until ${s.waitTill})` : `wait: until ${s.waitTill} — ${s.waitUntil} has passed, starting now` });
+          read = true;
+        }
+        if (read) save();
+        if (sleeps) continue; // the loop's top parks it
 
         // Approval gate — pause the whole run until a human decides. The run
         // record is the queue: it sits in awaiting-approval until the API
@@ -11106,6 +11135,13 @@ function driveRunInner(
             save();
             return;
           }
+          // Nor one whose `wait: until` was never read: the rescuer would do
+          // the work now, which is what the wait was there to prevent.
+          if (step.waitTill !== undefined && !step.waitUntil) {
+            step.events.push({ t: new Date().toISOString(), type: "info", text: `not handing to [[${step.onFail}]] (on-fail): the time this agent waits for could not be read` });
+            save();
+            return;
+          }
           // Nor one whose hook asked a person who said no (or nobody answered in time): the same (FOL-794).
           if (step.gate?.kind === "hook" && step.gate.decision === "reject") {
             step.events.push({ t: new Date().toISOString(), type: "info", text: `not handing to [[${step.onFail}]] (on-fail): a hook asked a person before this agent started, and it was not approved` });
@@ -11478,6 +11514,8 @@ function driveRunInner(
               s.result = null;
               s.conclusion = null;
               delete s.data;
+              // The round before may have moved the time: read again.
+              if (s.waitTill !== undefined) delete s.waitUntil;
               // FOL-668: a loop asks again by design — a reuse: step it winds back runs, never replays.
               if (s.reuse) {
                 delete s.reusedFrom;

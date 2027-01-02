@@ -45,9 +45,9 @@ import type { TestEffect } from "./test-mode.ts";
 import type { OperatorEvent } from "./operator.ts";
 import matter, { frontmatterErrorText, configMatter } from "./matter.ts";
 import { readAgentsMdKeys, patchFrontmatter } from "./agents-md.ts";
-import { parseDuration, parseWait, splitInputs, wholeSeconds } from "./flow-option-values.ts";
+import { parseDuration, parseWait, parseWaitUntil, splitInputs, wholeSeconds, WAIT_VALUES } from "./flow-option-values.ts";
 
-export { parseDuration, parseWait, splitInputs, whenRowsPath } from "./flow-option-values.ts";
+export { parseDuration, parseWait, parseWaitUntil, WAIT_VALUES, splitInputs, whenRowsPath } from "./flow-option-values.ts";
 
 /**
  * The frontmatter of one markdown file, as the runtime reads it. Exported
@@ -1273,6 +1273,10 @@ export interface FlowStep {
   /** Seconds to hold before this step runs — "wait: 3d" parses to 259200.
    *  The run parks in the queue, not in a process. */
   waitSecs?: number;
+  /** `wait: until <when>` — the date and time, or the field of the previous
+   *  agent's JSON that holds it, as written. Parks like waitSecs; a time that
+   *  cannot be read fails the step, so nothing goes out early. */
+  waitTill?: string;
   /** `wait: event` — hold until something outside POSTs the run's event
    *  URL. Same parking as an approval, released by a machine instead of a
    *  person; the body it sends reaches the step as its event payload. This
@@ -2202,10 +2206,18 @@ export function parseFlow(file: string, raw: string, onRemovedOption?: (line: nu
       }
       else if (key === "on-fail" || key === "onfail") step.onFail = refNames(value)[0] ?? undefined;
       else if (key === "wait") {
+        const till = parseWaitUntil(value);
+        if (step.waitTill !== undefined || (till && (step.waitSecs !== undefined || step.waitFor))) problem("one wait: on a line of the flow, not two");
         if (/^event$/i.test(value)) step.waitFor = "event";
+        else if (till) {
+          // One that cannot be read stays on the step, so a run started without
+          // a check fails there instead of starting at once.
+          if ("problem" in till) { problem(till.problem); step.waitTill = value.replace(/^until\s*/i, ""); }
+          else step.waitTill = "at" in till ? till.at : till.field;
+        }
         else {
           step.waitSecs = parseWait(value);
-          if (step.waitSecs === undefined) problem("event, or a duration: 90s, 30m, 4h, 3d");
+          if (step.waitSecs === undefined) problem(WAIT_VALUES);
         }
       }
       else if (key === "ask") { step.ask = value; }
@@ -4226,6 +4238,7 @@ export interface StepRecord {
   /** Carried from the flow — see FlowStep for each. */
   onFail?: string;
   waitSecs?: number;
+  waitTill?: string;
   /** Stamped when the run reaches the step; the queue holds it until then.
    *  On the record so a restart resumes the same deadline, not a new one. */
   waitUntil?: string;
