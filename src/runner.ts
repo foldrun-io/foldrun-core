@@ -5765,6 +5765,7 @@ async function runStepBody(
       const isolatedArgsOf = (modelEnv: Record<string, string | undefined>, translation: TranslatorSpec | null, sdkToolReferences: boolean, userPrompt: string, level: typeof effort, colleagues: ReturnType<typeof colleaguesFor>) => ({
         workspaceRoot,
         ...(reusePin ? { pinned: reusePin.files } : {}),
+        ...(step.inputs ? { storageInputs: step.inputs } : {}),
         ...(snapshotId ? { snapshot: { id: snapshotId } } : {}),
         ...(stepInputs && runId ? { inputs: { runId, files: stepInputs } } : {}),
         libraryRoot: libraryDir(tenant),

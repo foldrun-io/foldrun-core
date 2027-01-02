@@ -508,7 +508,7 @@ Indented under an agent's line, any of:
 | \`each: items\` | run once per element of the previous agent's JSON array |
 | \`parallel: 3\` | how many \`each:\` instances run at once — default all |
 | \`max_turns: 20\` | the most model turns before the agent is stopped, beside \`budget:\` and \`timeout:\` |
-| \`inputs: project/storage/site/**\` | the project files the agent works from, named in its prompt |
+| \`inputs: project/storage/site/**\` | the project files the agent works from, named in its prompt; large stored files (1 MB and more) it does not name are not brought into its sandbox (\`none\`: none of them) |
 | \`context: inputs\` | hand the agent its instruction and its \`inputs:\` only, not the earlier agents' results |
 | \`reuse: true\` | a read-only checker given exactly the same as an earlier run takes that answer: nothing runs, nothing is charged |
 | \`limits: {web.search: 10}\` | call limits for this agent here, over the agent's own key by key |

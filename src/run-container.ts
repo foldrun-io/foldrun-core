@@ -36,6 +36,7 @@ import { CAPTURE_CAP, isPlatformPath, type ApiSpec, type Effort, type ModelCall 
 import { divertedSummary, isDivertedPath, overlayTestWrites } from "./test-mode.ts";
 import { recordStepOutputs, stepBytesBudget, pinRunBase, type RunBase, type StepWrite } from "./workspace-revisions.ts";
 import { copyTemp, dropCopy } from "./storage-copies.ts";
+import { leftOutLine, storageLeftOut } from "./step-storage.ts";
 import { copyBackKind, refusedLine, keptLine, type RefusedPath } from "./copy-back.ts";
 import type { CallIo, EventExtra, ExecUsage, StartApproval } from "./step-exec.ts";
 import type { TokenPrice } from "./catalog.ts";
@@ -2585,6 +2586,10 @@ export interface RunInContainerArgs {
   /** FOL-668: a reuse: step is given these files and nothing else of the workspace or library — the bytes its
    *  key was made from. No gallery, no test overlay, nothing applied back. */
   pinned?: { path: string; bytes: Buffer; mtimeMs: number }[];
+  /** The flow line's `inputs:`, project-relative paths or globs (`[]` is
+   *  `none`): large files of storage/ it does not name are not staged
+   *  (step-storage.ts). Absent: the whole of storage/ is. */
+  storageInputs?: string[];
   /** A snapshot run (Part B3): the folder a person sent, by id, for this
    *  step to work on. Only an executor that says it can (`supportsSnapshot`
    *  on its IsolatedStepRunner) is ever given one: it stages the folder at
@@ -2832,6 +2837,8 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
     // the k8s executor's, and deploys: store.ts#isPlatformPath.
     const wsIn = path.join(staging, "workspace");
     const libIn = path.join(staging, "library");
+    const leftOut = storageLeftOut(args.workspaceRoot, args.pinned ? undefined : args.storageInputs);
+    if (leftOut.paths.size) args.emit("info", leftOutLine(leftOut));
     if (args.pinned) stagePinned(args.pinned, wsIn, libIn);
     else fs.cpSync(args.workspaceRoot, wsIn, {
       recursive: true,
@@ -2841,13 +2848,13 @@ export async function runStepInContainer(args: RunInContainerArgs): Promise<Cont
       preserveTimestamps: true,
       filter: (src) => {
         const rel = path.relative(args.workspaceRoot, src);
-        return !isPlatformPath(rel) && !retiredScriptPath(rel);
+        return !isPlatformPath(rel) && !retiredScriptPath(rel) && !leftOut.paths.has(rel.split(path.sep).join("/"));
       },
     });
     // A test run: what its earlier steps wrote, over the real files (the
     // copy is the baseline too, so only this step's own writes come back).
     if (args.divert) {
-      const laid = overlayTestWrites(wsIn, args.divert.to);
+      const laid = overlayTestWrites(wsIn, args.divert.to, storageLeftOut(args.divert.to, args.pinned ? undefined : args.storageInputs).paths);
       if (laid.length) args.emit("info", `test: this agent sees ${laid.length} file${laid.length === 1 ? "" : "s"} earlier agents of this run wrote`);
     }
     // The run's inputs (FOL-163), at <agentRel>/inputs/ — after the copy and
