@@ -8,6 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { completionsAt, type Vocabulary } from "../src/completions.ts";
 import { FRONTMATTER, STEP_OPTIONS } from "../src/frontmatter-fields.ts";
+import { READY_SIZES, computeProblem, readySizeText } from "../src/resources.ts";
 import { refNames } from "../src/refs.ts";
 import { hookNames } from "../src/hooks.ts";
 import { parseFlow } from "../src/store.ts";
@@ -343,4 +344,22 @@ test("retry model completion stays open after quoted YAML list items", () => {
     assert.equal(doc, prefix + "catalogue-id]}");
     assert.equal(parseFlow("f.md", doc).steps[0].retryModels?.[1], "catalogue-id");
   }
+});
+
+test("an agent's compute: offers the ready sizes, and each one is valid", () => {
+  const sizes = READY_SIZES.map(readySizeText);
+  assert.deepEqual([...offered(PATH.agent, "---\ncompute: ")], sizes);
+  const schema = frontmatterJsonSchema("agent");
+  for (const size of sizes) {
+    const data = matter(`---\nname: a\ncompute: ${size}\n---\n`).data;
+    assert.equal(computeProblem(data.compute, "agent"), null, size);
+    assert.ok((schema.properties as Record<string, { examples?: unknown[] }>).compute.examples?.some((e) => JSON.stringify(e) === JSON.stringify(data.compute)), size);
+  }
+  const above = (rest: string) => completionsAt(PATH.agent, `---\ncompute: ${rest}`, 13, vocab);
+  assert.equal(above("\n  memory: 4Gi\n---\n"), null, "a block is written under it");
+  assert.equal(above("\n\n  # why\n  memory: 4Gi\n---\n"), null);
+  assert.equal(above("\r\n\r\n  memory: 4Gi\r\n---\r\n"), null, "Windows line ends");
+  assert.ok(above("\nname: a\n---\n"), "the next field is not its own");
+  const line = completionsAt(PATH.agent, "---\ncompute: ", 13, vocab)!;
+  assert.equal(line.items[0].insert ?? line.items[0].label, sizes[0], "inserted as written, not quoted");
 });

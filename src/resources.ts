@@ -1,3 +1,20 @@
+/** The sizes offered first wherever a sandbox's size is chosen (owner, 2 Jan
+ *  2027): each nearly fills one AWS server on foldrun's cloud (2 vCPU 8 GiB,
+ *  4/8, 4/16, 8/16, 8/32), the rest being what the server's own system and the
+ *  node agents take. Measured the same day: Karpenter counts about 13.5 GiB
+ *  free on a 16 GiB server, so 13, not 14. Suggestions, never the only sizes:
+ *  any `compute:` within the limits stands. */
+export const READY_SIZES: readonly { vcpu: number; memGiB: number }[] = [
+  { vcpu: 2, memGiB: 6 },
+  { vcpu: 4, memGiB: 6 },
+  { vcpu: 4, memGiB: 13 },
+  { vcpu: 8, memGiB: 13 },
+  { vcpu: 8, memGiB: 28 },
+];
+
+/** A ready size as an agent's file writes it. */
+export const readySizeText = (s: { vcpu: number; memGiB: number }): string => `{vcpu: ${s.vcpu}, memory: ${s.memGiB}Gi}`;
+
 /** Bounds used by the retired resources field during migration. */
 export const RESOURCE_BOUNDS = {
   cpu: { min: 0.5, max: 8, step: 0.5 },

@@ -17,7 +17,7 @@ interface Property {
   pattern?: string;
   items?: { type: "string"; minLength: number } | { type: "array"; minItems: number; maxItems: number; items: { type: string[] } };
   deprecated?: boolean;
-  examples?: readonly string[];
+  examples?: readonly unknown[];
   enum?: readonly string[];
   anyOf?: { type: string; pattern?: string; enum?: readonly string[]; items?: { enum: readonly string[] } }[];
   properties?: Record<string, Property>;
@@ -47,7 +47,7 @@ function properties(fields: readonly FieldSpec[], jobs: boolean, showPlace: bool
     }
     if (f.required) property.pattern = "\\S";
     if (f.legacy) property.deprecated = true;
-    if (f.examples) property.examples = f.examples;
+    if (f.examples) property.examples = f.exampleValues ?? f.examples;
     if (f.values) {
       if (f.normalize) {
         const words = [...f.values, ...Object.keys(f.aliases ?? {})].map((word) => word

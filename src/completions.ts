@@ -16,6 +16,7 @@ import { pathCompletion } from "./path-completions.ts";
 import { TOOL_TITLES } from "./tool-titles.ts";
 import { BUILTIN_TOOLS } from "./tool-names.ts";
 import { PROVIDERS } from "./providers.ts";
+import { READY_SIZES, readySizeText } from "./resources.ts";
 import { FRONTMATTER, HOOK_ASK_EVENTS, JOBS, STEP_OPTIONS as STEP_OPTION_SCHEMA, fieldsOfJob, schemaKindOf, type FieldSpec, type SchemaKind } from "./frontmatter-fields.ts";
 
 export interface Vocabulary {
@@ -177,7 +178,7 @@ const FIELDS: Record<string, Completion[]> = {
     { label: "skills", insert: "skills:\n  - ", hint: "allowlist; omit to inherit all" },
     { label: "runtime", insert: "runtime:\n  python: \"3\"\n  packages: []" },
     { label: "mcpServers", insert: "mcpServers:\n  " },
-    { label: "compute", insert: "compute: {vcpu: 2, memory: 4Gi, disk: 8Gi}" },
+    { label: "compute", insert: `compute: ${readySizeText(READY_SIZES[0])}`, hint: "its sandbox’s cores and memory" },
     { label: "ask", insert: "ask:\n  timeout: 30m", hint: "tools: [ask] — how long ask_person waits for a person (max 24h)" },
     { label: "permissionMode", insert: "permissionMode: plan", hint: "plan = read-only" },
     { label: "disallowedTools", insert: "disallowedTools:\n  - " },
@@ -936,6 +937,11 @@ export function completionsAt(
     const allowed = spec?.values ?? spec?.examples
       ?? (spec?.type === "boolean" ? ["true", "false"] : undefined);
     if (key === "can" && event && !mayAskOn(event)) return null;
+    // An object already written as a block under its key: a one-line value above it would not be YAML.
+    if (spec?.type === "object") {
+      const next = /^[^\n]*\n(?:[ \t]*(?:#[^\n]*)?\r?\n)*([ \t]*)[^\s#]/.exec(after);
+      if (next && next[1].length > /^\s*/.exec(line)![0].length) return null;
+    }
     const items = allowed
       ? [...(byKey[key] ?? []).filter((c) => allowed.includes(c.label)), ...allowed.filter((v) => !(byKey[key] ?? []).some((c) => c.label === v)).map((v) => ({ label: v }))]
       : Object.hasOwn(byKey, key) ? byKey[key] : undefined;

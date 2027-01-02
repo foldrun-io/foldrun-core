@@ -526,7 +526,7 @@ description: Finds and summarises sources.
 owner: ana@example.com      # who answers for it; else the project's, else the organization's
 model: sonnet               # fable | opus | sonnet | haiku (the latest), opus-5.5 pins, or provider/model
 effort: low                 # how hard to think about it
-compute: {memory: 4Gi}       # sandbox memory cap
+compute: {vcpu: 2, memory: 6Gi}  # its sandbox; ready sizes: 2/6, 4/6, 4/13, 8/13, 8/28
 media: text                 # text | as-is — an image handed to it: read into text (no image tokens) or looked at itself
 tools: [web, read, ask, peers, text, generate, my-folder-tool]  # built-ins and your own tools/, one list; \`ask\` lets it ask you mid-run (its sandbox is charged while it waits: a question known before it starts goes in the flow as \`ask:\`), \`peers\` lets it message the agents running beside it, \`text\` reads images, PDFs, office files and recordings as text, \`generate\` creates files in project storage (limits: {generate.pdf: 3}), \`docs\` reads a library's current docs, \`video\` renders Remotion video
 tool_search: true           # load deferred tools on demand — false loads all granted tools up front
