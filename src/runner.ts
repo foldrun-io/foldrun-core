@@ -9920,6 +9920,7 @@ function driveRunInner(
         // Stamped like a `wait:` (the loop's top parks the run), so a restart
         // keeps the deadline. Unreadable fails the agent: never early.
         let sleeps = false;
+        let read = false;
         for (const s of freshGroup) {
           if (s.status !== "pending" || s.waitTill === undefined || s.waitUntil || isSplicedRecord(s)) continue;
           const aDir = path.join(pDir, "agents", s.agent);
@@ -9929,16 +9930,17 @@ function driveRunInner(
           if ("problem" in due) {
             s.status = "failed";
             s.events.push({ t, type: "error", text: due.problem });
-            save();
+            read = true;
             continue;
           }
           s.waitUntil = new Date(due.at).toISOString();
           const ahead = due.at > Date.now();
           sleeps ||= ahead;
           s.events.push({ t, type: "info", text: ahead ? `waiting until ${s.waitUntil} (wait: until ${s.waitTill})` : `wait: until ${s.waitTill} — ${s.waitUntil} has passed, starting now` });
-          save();
+          read = true;
         }
-        if (sleeps) continue; // the loop's top saves it, and parks
+        if (read) save();
+        if (sleeps) continue; // the loop's top parks it
 
         // Approval gate — pause the whole run until a human decides. The run
         // record is the queue: it sits in awaiting-approval until the API
