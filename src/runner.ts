@@ -3933,6 +3933,9 @@ async function runStepBody(
     const galleryBrowse = mayBrowse && scriptSpecs.some(isGalleryWeb);
     const baseline = SIZES[Math.min(sizeCap(step.sizeUp ?? "large")!, classCeiling ?? SIZES.length) - 1];
     const limits = resolveAgentCompute(baseline, agentCompute, computeCaps, galleryBrowse);
+    if (agentCompute.vcpu !== undefined && Number(limits.cpus) > agentCompute.vcpu) {
+      push("info", `compute: ${memoryGiB(limits.memory)} GiB of memory comes with at least ${limits.cpus} vCPU, so this agent runs with ${limits.cpus}, not ${agentCompute.vcpu}`);
+    }
     const small = computeOfClass("small");
     const heavy = computeOfClass("heavy");
     const fits = (cap: ReturnType<typeof computeOfClass>) => Number(limits.cpus) <= cap.vcpu &&

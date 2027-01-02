@@ -273,3 +273,29 @@ test("migration leaves unconfigured dimensions of the default preset free to gro
   assert.ok(anyMemoryMi(afterRetry.memory) > anyMemoryMi(beforeRetry.memory));
   assert.ok(anyMemoryMi(afterRetry.disk) > anyMemoryMi(beforeRetry.disk));
 });
+
+test("a lot of memory comes with cores where the install says so (owner, 2 Jan 2027)", (t) => {
+  const key = "FOLDRUN_RUNNER_BIG_MEMORY";
+  const previous = process.env[key];
+  t.after(() => {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  });
+  const at = (vcpu: number, memGiB: number, cap: Record<string, number> = {}) => {
+    const r = resolveAgentCompute("large", { vcpu, memGiB }, [{ source: "plan", values: cap }]);
+    return [r.cpus, r.memory];
+  };
+  delete process.env[key];
+  assert.deepEqual(at(1, 32), ["1", "32Gi"], "no rule unless it is set");
+  process.env[key] = "13Gi:4";
+  assert.deepEqual(at(1, 32), ["4", "32Gi"]);
+  assert.deepEqual(at(1, 13), ["1", "13Gi"], "13 itself is not over");
+  assert.deepEqual(at(8, 28), ["8", "28Gi"]);
+  assert.deepEqual(at(1, 32, { vcpu: 4, memGiB: 14 }), ["4", "14Gi"], "after the plan's own ceiling");
+  assert.deepEqual(at(1, 32, { vcpu: 2, memGiB: 6 }), ["1", "6Gi"]);
+  assert.deepEqual(at(2, 20, { vcpu: 2 }), ["2", "13Gi"], "a ceiling without the cores: less memory instead");
+  for (const bad of ["13Gi", "13Gi:4:8", "lots:4"]) {
+    process.env[key] = bad;
+    assert.throws(() => at(1, 1), /FOLDRUN_RUNNER_BIG_MEMORY/, bad);
+  }
+});
